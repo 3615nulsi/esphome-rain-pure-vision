@@ -802,7 +802,9 @@ sensor:
           long d = doy - (153 * mp + 2) / 5 + 1;
           long m = mp < 10 ? mp + 3 : mp - 9;
           if (m <= 2) y += 1;
-          char buf[16];
+          // Tampon dimensionné pour toute valeur de long (pas d'avertissement
+          // -Wformat-truncation) ; une date réelle fait 10 caractères.
+          char buf[40];
           snprintf(buf, sizeof(buf), "%04ld-%02ld-%02ld", y, m, d);
           fin_txt = buf;
         }
