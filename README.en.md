@@ -29,18 +29,19 @@ The controller accepts **only one BLE connection at a time**: while the ESP32 is
 
 | Feature | Details |
 |---|---|
+| **Valve per zone** | One "valve" entity per zone ("Zone 1 valve", "Zone 2 valve"): opening starts watering with that zone's duration ("Zone 1/2 duration"), closing stops watering if that zone is the one being watered. The state follows the controller, a few seconds behind (longer during a Bluetooth drop) |
 | **Manual watering** | Zone and duration of your choice (1 to 60 min). The proxy waits for the BLE connection, **checks that the valve actually opened** on the right zone and retries otherwise (3 attempts) |
 | **Close valve** | General "stop" button, with the same check |
-| **Pause** | Suspends the programs stored in the controller (1 to 14 days), with **confirmation** read back from the controller |
+| **Pause** | Suspends the programs stored in the controller (1 to 14 days), with **confirmation** read back from the controller and retries if Bluetooth drops. The pause is considered over on its end date |
 | **Cancel pause** | Re-enables the controller's programs |
 | **Valve state** | Open / closed, based on the zones actually active |
 | **Current zone / time remaining** | Zone being watered and time remaining (in seconds) |
-| **Rain sensor** | The controller's rain sensor, if fitted |
+| **Rain sensor** | The controller's rain sensor, if fitted (see Limitations), plus its raw value as a diagnostic |
 | **Pump active** | If applicable |
 | **Solenoid valve faults** | Open circuit / short circuit, overall and per zone |
 | **Controller flags** | Default password, firmware (FW) error, hardware (HW) error, battery charging, history full (zones 1 and 2) |
 | **Stored programs** | Number of programs stored in the controller, active or disabled |
-| **ACQUA sensors** | Number of sensors detected (255 = not refreshed yet) |
+| **ACQUA sensors** | Number of sensors detected (unknown until the controller refreshes it) |
 | **Battery** | Controller battery level |
 | **BLE connection** | Connection state to the controller |
 | **Clock** | Controller clock resynchronized on every connection and every NTP sync |
@@ -133,7 +134,7 @@ The package is downloaded again at compile time, at most once a day (`refresh: 1
 
 The protocol was reconstructed from the official app's JavaScript code (Ionic/Capacitor app), then checked on the hardware. A few notable points:
 
-- The official app closes its BLE sessions after **~60 seconds**; the proxy reconnects automatically if the controller drops the connection.
+- The controller drops every BLE session after **~60 seconds**; the proxy reconnects automatically, and sensors keep their last value during these drops (the connection state is given by "BLE connection to controller").
 - The clock is written to the controller (`TIME` characteristic) on every connection, so that dated pauses work.
 
 
@@ -143,6 +144,7 @@ The protocol was reconstructed from the official app's JavaScript code (Ionic/Ca
 
 - **Tested on a single 2-zone Rain Pure Vision controller.** Behavior on other variants (more zones, other generation) is not guaranteed.
 - The `STATUS_FLAG` indicators (errors, default password…) are decoded from the official app and were only checked on a 2-zone controller. 
+- **Rain sensor**: it is not known yet whether the byte read means "it is raining" or "a sensor is plugged in". To help settle it, note the value of "Rain sensor (raw value)" in dry weather, with the sensor wet, then with the sensor unplugged, and open an issue.
 
 ---
 

@@ -29,18 +29,19 @@ Le boîtier n'accepte qu'**une seule connexion BLE à la fois** : tant que l'ESP
 
 | Fonctionnalité | Détail |
 |---|---|
+| **Vanne par zone** | Une entité « vanne » par zone (« Vanne zone 1 », « Vanne zone 2 ») : ouvrir lance l'arrosage avec la durée de la zone (« Durée zone 1/2 »), fermer arrête l'arrosage si c'est cette zone qui arrose. L'état suit le boîtier, avec quelques secondes de retard (davantage pendant une coupure Bluetooth) |
 | **Arrosage manuel** | Zone et durée au choix (1 à 60 min). Le proxy attend la connexion BLE, **vérifie que la vanne s'est réellement ouverte** sur la bonne zone et réessaie sinon (3 tentatives) |
 | **Fermeture de la vanne** | Bouton « stop » général, avec la même vérification |
-| **Pause** | Suspend les programmes enregistrés dans le boîtier (1 à 14 jours), avec **confirmation** relue sur le boîtier |
+| **Pause** | Suspend les programmes enregistrés dans le boîtier (1 à 14 jours), avec **confirmation** relue sur le boîtier et nouvelles tentatives si le Bluetooth est coupé. La pause est considérée terminée à sa date de fin |
 | **Annulation de pause** | Réactive les programmes du boîtier |
 | **État de la vanne** | Ouverte / fermée, d'après les zones réellement actives |
 | **Zone en cours / temps restant** | Zone qui arrose et temps restant (en secondes) |
-| **Capteur de pluie** | Capteur de pluie du boîtier, si équipé |
+| **Capteur de pluie** | Capteur de pluie du boîtier, si équipé (voir Limitations), et sa valeur brute en diagnostic |
 | **Pompe active** | Le cas échéant |
 | **Défauts électrovanne** | Circuit ouvert / court-circuit, globalement et par zone |
 | **Indicateurs du boîtier** | Mot de passe par défaut, erreur logicielle (FW), erreur matérielle (HW), charge de la batterie, historique plein (zones 1 et 2) |
 | **Programmes enregistrés** | Nombre de programmes stockés dans le boîtier, actifs ou désactivés |
-| **Sondes ACQUA** | Nombre de sondes détectées (255 = pas encore rafraîchi) |
+| **Sondes ACQUA** | Nombre de sondes détectées (inconnu tant que le boîtier ne l'a pas rafraîchi) |
 | **Batterie** | Niveau de batterie du boîtier |
 | **Connexion BLE** | État de la connexion au boîtier |
 | **Heure** | Heure du boîtier resynchronisée à chaque connexion et à chaque synchro NTP |
@@ -133,7 +134,7 @@ Le package est re-téléchargé à la compilation, au plus une fois par jour (`r
 
 Le protocole a été reconstitué à partir du code JavaScript de l'application officielle, puis vérifié sur le matériel. Quelques points notables :
 
-- L'application officielle coupe ses sessions BLE au bout de **~60 secondes** ; le proxy se reconnecte automatiquement si le boîtier coupe la connexion.
+- Le boîtier coupe chaque session BLE au bout de **~60 secondes** ; le proxy se reconnecte automatiquement, et les capteurs gardent leur dernière valeur pendant ces coupures (l'état de la connexion est donné par « Connexion BLE au boîtier »).
 - L'heure est réécrite dans le boîtier (caractéristique `TIME`) à chaque connexion, pour que les pauses datées fonctionnent.
 
 ---
@@ -142,6 +143,7 @@ Le protocole a été reconstitué à partir du code JavaScript de l'application 
 
 - **Testé sur un seul boîtier Rain Pure Vision 2 zones.** Le comportement sur d'autres variantes (plus de zones, autre génération) n'est pas garanti.
 - Les indicateurs `STATUS_FLAG` (erreurs, mot de passe par défaut…) sont décodés d'après l'application officielle et n'ont été vérifiés que sur un boîtier 2 zones. 
+- **Capteur de pluie** : on ne sait pas encore si l'octet lu signifie « il pleut » ou « un capteur est branché ». Pour aider à trancher, notez la valeur de « Capteur de pluie (valeur brute) » par temps sec, capteur mouillé, puis capteur débranché, et ouvrez une issue.
 
 ---
 

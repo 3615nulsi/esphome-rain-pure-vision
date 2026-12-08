@@ -1,0 +1,37 @@
+Zone à arroser
+Durée arrosage manuel
+Durée de la pause
+FSM state
+Batterie Rain Vision
+OFFPERIODS taille
+Zone en cours d'arrosage
+Temps restant (zone en cours)
+Programmes enregistrés
+Sondes ACQUA détectées
+État de la vanne
+Capteur de pluie détecté
+Pompe active
+Défaut vanne (circuit ouvert)
+Défaut vanne (court-circuit)
+Défaut ouvert - Zone 1
+Défaut ouvert - Zone 2
+Défaut court-circuit - Zone 1
+Défaut court-circuit - Zone 2
+Mot de passe par défaut
+Erreur logicielle (FW)
+Erreur matérielle (HW)
+Charge de la batterie en cours
+Buffer historique plein - Zone 1
+Buffer historique plein - Zone 2
+Pause active (confirmée par le boîtier)
+Connexion BLE au boîtier
+Fermer la vanne
+Arrosage manuel
+Pause
+Annuler la pause
+Synchroniser l'heure du boîtier
+Vanne zone 1
+Vanne zone 2
+Durée zone 1
+Durée zone 2
+Capteur de pluie (valeur brute)

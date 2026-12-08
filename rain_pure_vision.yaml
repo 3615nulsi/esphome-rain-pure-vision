@@ -68,6 +68,12 @@ substitutions:
   rain_nom_annuler_pause: "Annuler la pause"
   rain_nom_sync_heure: "Synchroniser l'heure du boîtier"
   rain_unite_jours: "j" # unité de "Durée de la pause"
+  # Ajoutés en v1.3.0 (mêmes règles : ne plus jamais les changer)
+  rain_nom_vanne_z1: "Vanne zone 1"
+  rain_nom_vanne_z2: "Vanne zone 2"
+  rain_nom_duree_z1: "Durée zone 1"
+  rain_nom_duree_z2: "Durée zone 2"
+  rain_nom_pluie_brut: "Capteur de pluie (valeur brute)"
 
 esp32_ble:
   io_capability: none
@@ -79,6 +85,16 @@ esp32_ble_tracker:
     interval: 1100ms
     window: 120ms
     active: false
+
+# Au démarrage, la connexion BLE est "déconnectée" (et non "inconnue")
+# jusqu'à la première connexion au boîtier. ESPHome ajoute ce on_boot à ceux
+# de l'appareil hôte.
+esphome:
+  on_boot:
+    priority: -100
+    then:
+      - lambda: |-
+          if (!id(rain_ble_connecte).has_state()) id(rain_ble_connecte).publish_state(false);
 
 # Horloge propre au package, même si l'appareil hôte en a déjà une (ex.
 # time: homeassistant) : deux sources d'heure cohabitent sans problème, et
@@ -98,11 +114,14 @@ time:
 ble_client:
   - mac_address: "${rain_mac}"
     id: rain_pure_vision
+    # on_connect est déclenché à la fin de la découverte GATT
+    # (ESP_GATTC_SEARCH_CMPL_EVT). Les délais ci-dessous espacent les
+    # premières requêtes, ce qui a été validé sur le matériel : ne pas les
+    # raccourcir sans test.
     on_connect:
       - binary_sensor.template.publish:
           id: rain_ble_connecte
           state: ON
-      # Délai nécessaire : on_connect part avant la fin du GATT discovery.
       - delay: 2s
       - script.execute: rain_sync_device_time
       - delay: 400ms
@@ -114,11 +133,12 @@ ble_client:
           id: rain_ble_connecte
           state: OFF
 
-# Cache de la dernière trame OFFPERIODS lue (2 off-periods + bitmask météo
-# sur 14 octets). L'app officielle relit toujours cette trame avant d'en
-# modifier une partie, pour ne pas écraser les données non concernées —
-# on reproduit ce comportement.
 globals:
+  # Cache de la dernière trame OFFPERIODS LUE sur le boîtier (2 off-periods
+  # de 5 octets + bitmask météo, 14 octets). L'app officielle relit toujours
+  # cette trame avant d'en modifier une partie, pour ne pas écraser les
+  # données non concernées : on n'écrit qu'à partir d'une lecture fraîche.
+  # Seule la lecture (capteur OFFPERIODS) met ce cache à jour.
   - id: rain_offperiods_raw
     type: std::vector<uint8_t>
     restore_value: false
@@ -127,11 +147,16 @@ globals:
     type: bool
     restore_value: false
     initial_value: 'false'
+  # Nombre de trames OFFPERIODS lues (même principe que rain_status_seq).
+  - id: rain_offperiods_seq
+    type: uint32_t
+    restore_value: false
+    initial_value: '0'
 
   # Suivi des commandes arrosage / fermeture (scripts plus bas) :
   # rain_status_seq compte les trames STATUS complètes reçues, pour ne
   # valider une commande que sur une trame reçue APRÈS son envoi ; zone et
-  # durée sont figées au moment de l'appui.
+  # durée sont figées au moment de la commande.
   - id: rain_status_seq
     type: uint32_t
     restore_value: false
@@ -157,104 +182,179 @@ globals:
     restore_value: false
     initial_value: '10'
 
+  # Suivi des commandes pause / annulation (indépendant de l'arrosage).
+  - id: rain_pause_jours
+    type: int
+    restore_value: false
+    initial_value: '0'
+  - id: rain_pause_trame
+    type: std::vector<uint8_t>
+    restore_value: false
+  - id: rain_pause_seq0
+    type: uint32_t
+    restore_value: false
+    initial_value: '0'
+  - id: rain_pause_ok
+    type: bool
+    restore_value: false
+    initial_value: 'false'
+  - id: rain_pause_essai
+    type: int
+    restore_value: false
+    initial_value: '0'
+
+  # Dernière valeur brute de l'octet 6 de STATUS (log quand elle change).
+  - id: rain_pluie_brut_prec
+    type: int
+    restore_value: false
+    initial_value: '-1'
+
 script:
   # TIME : timestamp local encodé en big-endian sur 4 octets
   # (unix UTC + offset local + 2s de marge), écrit à chaque connexion.
+  # Rien n'est écrit tant que l'heure SNTP n'est pas valide.
   - id: rain_sync_device_time
     mode: restart
     then:
-      - ble_client.ble_write:
-          id: rain_pure_vision
-          service_uuid: '0200F000-4201-37BB-EA11-42A458AA4846'
-          characteristic_uuid: '0200F004-4201-37BB-EA11-42A458AA4846' # TIME
-          value: !lambda |-
-            auto t = id(rain_sntp_time).now();
-            if (!t.is_valid()) {
-              ESP_LOGW("rain", "TIME: SNTP pas prêt, skip");
-              return {};
-            }
-            time_t utc = t.timestamp;
-            struct tm gt{};
-            gmtime_r(&utc, &gt);
-            int local_s = t.hour * 3600 + t.minute * 60 + t.second;
-            int utc_s = gt.tm_hour * 3600 + gt.tm_min * 60 + gt.tm_sec;
-            int offset = local_s - utc_s;
-            if (offset >  12 * 3600) offset -= 86400;
-            if (offset < -12 * 3600) offset += 86400;
-            uint32_t device_time = (uint32_t) (utc + offset + 2);
-            return std::vector<uint8_t>{
-              (uint8_t) ((device_time >> 24) & 0xFF),
-              (uint8_t) ((device_time >> 16) & 0xFF),
-              (uint8_t) ((device_time >>  8) & 0xFF),
-              (uint8_t) ( device_time        & 0xFF)
-            };
+      - if:
+          condition:
+            lambda: return id(rain_sntp_time).now().is_valid();
+          then:
+            - ble_client.ble_write:
+                id: rain_pure_vision
+                service_uuid: '0200F000-4201-37BB-EA11-42A458AA4846'
+                characteristic_uuid: '0200F004-4201-37BB-EA11-42A458AA4846' # TIME
+                value: !lambda |-
+                  auto t = id(rain_sntp_time).now();
+                  time_t utc = t.timestamp;
+                  struct tm gt{};
+                  gmtime_r(&utc, &gt);
+                  int local_s = t.hour * 3600 + t.minute * 60 + t.second;
+                  int utc_s = gt.tm_hour * 3600 + gt.tm_min * 60 + gt.tm_sec;
+                  int offset = local_s - utc_s;
+                  // Fuseaux de UTC-12 à UTC+14.
+                  if (offset >  14 * 3600) offset -= 86400;
+                  if (offset < -12 * 3600) offset += 86400;
+                  uint32_t device_time = (uint32_t) (utc + offset + 2);
+                  return std::vector<uint8_t>{
+                    (uint8_t) ((device_time >> 24) & 0xFF),
+                    (uint8_t) ((device_time >> 16) & 0xFF),
+                    (uint8_t) ((device_time >>  8) & 0xFF),
+                    (uint8_t) ( device_time        & 0xFF)
+                  };
+          else:
+            - logger.log:
+                level: WARN
+                tag: rain
+                format: "TIME : heure SNTP pas encore valide, synchronisation reportée"
 
-  - id: rain_do_pause
-    mode: single
-    then:
-      # Relecture d'OFFPERIODS avant écriture, comme le fait l'app officielle.
-      - component.update: rain_offperiods_raw_sensor
-      - delay: 800ms
-      - ble_client.ble_write:
-          id: rain_pure_vision
-          service_uuid: '0200E000-4201-37BB-EA11-42A458AA4846'
-          characteristic_uuid: '0200E003-4201-37BB-EA11-42A458AA4846' # OFFPERIODS
-          value: !lambda |-
-            auto time = id(rain_sntp_time).now();
-            if (!time.is_valid()) {
-              ESP_LOGW("rain", "Temps non synchronisé, pause annulée");
-              return {};
-            }
-            std::vector<uint8_t> frame(14, 0);
-            if (id(rain_offperiods_valid) && id(rain_offperiods_raw).size() >= 14) {
-              frame.assign(id(rain_offperiods_raw).begin(), id(rain_offperiods_raw).begin() + 14);
-            }
-            int days = (int) id(rain_duree_pause).state;
-            frame[0] = (uint8_t) (time.year - 1970);
-            frame[1] = (uint8_t) (time.month - 1);
-            frame[2] = (uint8_t) (time.day_of_month - 1);
-            frame[3] = (uint8_t) (days / 256);
-            frame[4] = (uint8_t) (days % 256);
-            id(rain_offperiods_raw) = frame;
-            id(rain_offperiods_valid) = true;
-            return frame;
-      - delay: 2s
-      - component.update: rain_offperiods_raw_sensor # relecture réelle -> vérification
-
-  - id: rain_do_unpause
-    mode: single
-    then:
-      - component.update: rain_offperiods_raw_sensor
-      - delay: 800ms
-      - ble_client.ble_write:
-          id: rain_pure_vision
-          service_uuid: '0200E000-4201-37BB-EA11-42A458AA4846'
-          characteristic_uuid: '0200E003-4201-37BB-EA11-42A458AA4846'
-          value: !lambda |-
-            std::vector<uint8_t> frame(14, 0);
-            if (id(rain_offperiods_valid) && id(rain_offperiods_raw).size() >= 14) {
-              frame.assign(id(rain_offperiods_raw).begin(), id(rain_offperiods_raw).begin() + 14);
-            }
-            frame[0] = 0;
-            frame[1] = 0;
-            frame[2] = 0;
-            frame[3] = 0;
-            frame[4] = 0;
-            id(rain_offperiods_raw) = frame;
-            id(rain_offperiods_valid) = true;
-            return frame;
-      - delay: 2s
-      - component.update: rain_offperiods_raw_sensor
-
-  # --- Commandes fiabilisées : arrosage manuel et fermeture -------------
+  # --- Commandes fiabilisées --------------------------------------------
   # Une écriture BLE échoue sans erreur visible si la session (coupée par
   # le boîtier toutes les ~60 s) tombe pendant la séquence. Chaque commande
   # est donc : attendre la connexion → rejouer la séquence de l'app (script
-  # "tentative") → vérifier sur une trame STATUS reçue APRÈS la séquence
-  # que le boîtier a obéi → sinon recommencer (3 tentatives au total).
+  # "tentative") → vérifier sur une trame relue APRÈS la séquence que le
+  # boîtier a obéi → sinon recommencer (3 tentatives au total).
   # La séquence est isolée dans son propre script : si la connexion tombe
   # en pleine écriture, ESPHome l'interrompt, et script.wait rend quand
   # même la main au script principal.
+
+  # Pause (jours > 0) ou annulation de pause (jours = 0) : on relit
+  # OFFPERIODS, puis on ne réécrit que la 1re off-period (octets 0 à 4) en
+  # conservant le reste de la trame lue. Sans lecture fraîche, rien n'est
+  # écrit (sinon la 2e off-period et le bitmask météo seraient effacés).
+  - id: rain_tentative_pause
+    mode: restart
+    then:
+      - lambda: id(rain_pause_seq0) = id(rain_offperiods_seq);
+      - component.update: rain_offperiods_raw_sensor
+      - wait_until:
+          condition:
+            lambda: return id(rain_offperiods_seq) > id(rain_pause_seq0);
+          timeout: 5s
+      - if:
+          condition:
+            lambda: |-
+              return id(rain_offperiods_seq) > id(rain_pause_seq0)
+                  && id(rain_offperiods_valid)
+                  && id(rain_offperiods_raw).size() >= 14
+                  && (id(rain_pause_jours) == 0 || id(rain_sntp_time).now().is_valid());
+          then:
+            - lambda: |-
+                std::vector<uint8_t> frame(id(rain_offperiods_raw).begin(),
+                                           id(rain_offperiods_raw).begin() + 14);
+                int days = id(rain_pause_jours);
+                if (days > 0) {
+                  auto t = id(rain_sntp_time).now();
+                  frame[0] = (uint8_t) (t.year - 1970);
+                  frame[1] = (uint8_t) (t.month - 1);
+                  frame[2] = (uint8_t) (t.day_of_month - 1);
+                  frame[3] = (uint8_t) (days / 256);
+                  frame[4] = (uint8_t) (days % 256);
+                } else {
+                  for (int i = 0; i < 5; i++) frame[i] = 0;
+                }
+                id(rain_pause_trame) = frame;
+            - ble_client.ble_write:
+                id: rain_pure_vision
+                service_uuid: '0200E000-4201-37BB-EA11-42A458AA4846'
+                characteristic_uuid: '0200E003-4201-37BB-EA11-42A458AA4846' # OFFPERIODS
+                value: !lambda return id(rain_pause_trame);
+          else:
+            - logger.log:
+                level: WARN
+                tag: rain
+                format: "Pause : pas de lecture OFFPERIODS fraîche (ou heure SNTP invalide), rien n'est écrit"
+
+  # Succès = trame OFFPERIODS relue après l'écriture dont la durée (octets
+  # 3 et 4) correspond à la demande (0 pour une annulation).
+  - id: rain_pause_commande
+    mode: restart
+    parameters:
+      jours: int
+    then:
+      - lambda: |-
+          id(rain_pause_jours) = jours < 0 ? 0 : jours;
+          id(rain_pause_trame).clear();
+          id(rain_pause_ok) = false;
+          id(rain_pause_essai) = 0;
+      - repeat:
+          count: 3
+          then:
+            - if:
+                condition:
+                  lambda: return !id(rain_pause_ok);
+                then:
+                  - lambda: id(rain_pause_essai) += 1;
+                  - wait_until:
+                      condition:
+                        binary_sensor.is_on: rain_ble_connecte
+                      timeout: 90s
+                  - script.execute: rain_tentative_pause
+                  - script.wait: rain_tentative_pause
+                  - lambda: id(rain_pause_seq0) = id(rain_offperiods_seq);
+                  - delay: 2s
+                  - component.update: rain_offperiods_raw_sensor
+                  - wait_until:
+                      condition:
+                        lambda: |-
+                          auto &lu = id(rain_offperiods_raw);
+                          auto &voulu = id(rain_pause_trame);
+                          bool ok = id(rain_offperiods_seq) > id(rain_pause_seq0)
+                              && voulu.size() >= 5 && lu.size() >= 5
+                              && lu[3] == voulu[3] && lu[4] == voulu[4];
+                          id(rain_pause_ok) = ok;
+                          return ok;
+                      timeout: 10s
+                  - lambda: |-
+                      if (id(rain_pause_ok)) {
+                        ESP_LOGI("rain", "Pause de %d jour(s) confirmée (tentative %d)", id(rain_pause_jours), id(rain_pause_essai));
+                      } else {
+                        ESP_LOGW("rain", "Pause de %d jour(s) non confirmée (tentative %d/3)", id(rain_pause_jours), id(rain_pause_essai));
+                      }
+      - lambda: |-
+          if (!id(rain_pause_ok)) {
+            ESP_LOGE("rain", "Pause de %d jour(s) : échec après 3 tentatives", id(rain_pause_jours));
+          }
 
   # Séquence de l'app : 0x06 (stop/ready) → trame MANUAL → 0x05 (start).
   - id: rain_tentative_arrosage
@@ -305,17 +405,21 @@ script:
           characteristic_uuid: '0200F001-4201-37BB-EA11-42A458AA4846'
           value: [0x06]
 
-  # Succès = trame STATUS postérieure montrant la vanne ouverte sur la
-  # zone demandée.
+  # Succès = trame STATUS postérieure montrant la vanne ouverte sur la zone
+  # demandée, avec un temps restant cohérent avec la durée demandée (un
+  # arrosage déjà en cours sur cette zone ne suffit plus à "confirmer").
   - id: rain_arrosage_manuel
     mode: restart
+    parameters:
+      zone: int
+      minutes: int
     then:
       # La dernière commande l'emporte : on abandonne l'autre en cours.
       - script.stop: rain_fermeture_vanne
       - script.stop: rain_tentative_fermeture
       - lambda: |-
-          id(rain_cmd_zone) = (int) id(rain_zone_manuelle).state;
-          id(rain_cmd_minutes) = (int) id(rain_duree_arrosage).state;
+          id(rain_cmd_zone) = zone;
+          id(rain_cmd_minutes) = minutes;
           id(rain_cmd_ok) = false;
           id(rain_cmd_essai) = 0;
       - repeat:
@@ -338,14 +442,17 @@ script:
                   - wait_until:
                       condition:
                         lambda: |-
-                          return id(rain_status_seq) > id(rain_cmd_seq0)
+                          float z = id(rain_sens_zone_active).state;
+                          float r = id(rain_sens_temps_restant).state;
+                          int demande = id(rain_cmd_minutes) * 60;
+                          bool ok = id(rain_status_seq) > id(rain_cmd_seq0)
                               && id(rain_binsens_vanne).state
-                              && (int) id(rain_sens_zone_active).state == id(rain_cmd_zone);
+                              && !std::isnan(z) && (int) z == id(rain_cmd_zone)
+                              && !std::isnan(r) && r >= demande - 120 && r <= demande + 60;
+                          id(rain_cmd_ok) = ok;
+                          return ok;
                       timeout: 20s
                   - lambda: |-
-                      id(rain_cmd_ok) = id(rain_status_seq) > id(rain_cmd_seq0)
-                              && id(rain_binsens_vanne).state
-                              && (int) id(rain_sens_zone_active).state == id(rain_cmd_zone);
                       if (id(rain_cmd_ok)) {
                         ESP_LOGI("rain", "Arrosage zone %d (%d min) confirmé (tentative %d)", id(rain_cmd_zone), id(rain_cmd_minutes), id(rain_cmd_essai));
                       } else {
@@ -386,10 +493,11 @@ script:
                   - wait_until:
                       condition:
                         lambda: |-
-                          return id(rain_status_seq) > id(rain_cmd_seq0) && !id(rain_binsens_vanne).state;
+                          bool ok = id(rain_status_seq) > id(rain_cmd_seq0) && !id(rain_binsens_vanne).state;
+                          id(rain_cmd_ok) = ok;
+                          return ok;
                       timeout: 20s
                   - lambda: |-
-                      id(rain_cmd_ok) = id(rain_status_seq) > id(rain_cmd_seq0) && !id(rain_binsens_vanne).state;
                       if (id(rain_cmd_ok)) {
                         ESP_LOGI("rain", "Fermeture de la vanne confirmée (tentative %d)", id(rain_cmd_essai));
                       } else {
@@ -399,6 +507,26 @@ script:
           if (!id(rain_cmd_ok)) {
             ESP_LOGE("rain", "Fermeture de la vanne : échec après 3 tentatives");
           }
+
+  # Fermeture demandée depuis la vanne d'une zone : la commande du boîtier
+  # ferme TOUTES les zones, on ne l'envoie donc que si c'est cette zone qui
+  # arrose (ou si la zone active est inconnue : en cas de doute, on ferme).
+  - id: rain_fermeture_zone
+    mode: queued
+    parameters:
+      zone: int
+    then:
+      - if:
+          condition:
+            lambda: |-
+              float z = id(rain_sens_zone_active).state;
+              return std::isnan(z) || (int) z <= 0 || (int) z == zone;
+          then:
+            - script.execute: rain_fermeture_vanne
+          else:
+            - lambda: |-
+                ESP_LOGI("rain", "Fermeture de la zone %d ignorée : c'est la zone %d qui arrose",
+                         zone, (int) id(rain_sens_zone_active).state);
 
 number:
   - platform: template
@@ -411,6 +539,7 @@ number:
     step: 1
     initial_value: 1
     optimistic: true
+    restore_value: true
 
   - platform: template
     name: "${rain_nom_duree_arrosage}"
@@ -423,6 +552,7 @@ number:
     step: 1
     initial_value: 10
     optimistic: true
+    restore_value: true
 
   - platform: template
     name: "${rain_nom_duree_pause}"
@@ -435,6 +565,34 @@ number:
     step: 1
     initial_value: 1
     optimistic: true
+    restore_value: true
+
+  # Durée utilisée par la vanne de chaque zone.
+  - platform: template
+    name: "${rain_nom_duree_z1}"
+    id: rain_duree_z1
+    icon: "mdi:timer-outline"
+    entity_category: config
+    unit_of_measurement: "min"
+    min_value: 1
+    max_value: 60
+    step: 1
+    initial_value: 10
+    optimistic: true
+    restore_value: true
+
+  - platform: template
+    name: "${rain_nom_duree_z2}"
+    id: rain_duree_z2
+    icon: "mdi:timer-outline"
+    entity_category: config
+    unit_of_measurement: "min"
+    min_value: 1
+    max_value: 60
+    step: 1
+    initial_value: 10
+    optimistic: true
+    restore_value: true
 
 sensor:
   # Décodage de la caractéristique STATUS (voir README pour le détail
@@ -452,6 +610,11 @@ sensor:
     characteristic_uuid: '0200E001-4201-37BB-EA11-42A458AA4846' # STATUS
     notify: true
     update_interval: 30s
+    # ESPHome publie "inconnu" à chaque déconnexion ; le boîtier coupant la
+    # session toutes les ~60 s, on garde la dernière valeur connue.
+    # L'état de la connexion est donné par "Connexion BLE au boîtier".
+    filters:
+      - filter_out: nan
     lambda: |-
       if (x.size() < 8) return NAN;
       uint8_t fsm_state = x[7]; // 1 = délai avant départ, 2 = cycle terminé
@@ -469,7 +632,14 @@ sensor:
       // à ajouter sur le même modèle si besoin.
 
       if (x.size() >= 21) {
+        // Sens exact de l'octet 6 non confirmé ("il pleut" ou "capteur
+        // branché") : valeur brute publiée à part pour le vérifier.
         id(rain_binsens_pluie).publish_state(x[6] > 0);
+        id(rain_sens_pluie_brut).publish_state(x[6]);
+        if ((int) x[6] != id(rain_pluie_brut_prec)) {
+          ESP_LOGD("rain", "STATUS octet 6 (pluie) : %d -> %d", id(rain_pluie_brut_prec), x[6]);
+          id(rain_pluie_brut_prec) = x[6];
+        }
 
         // NUMBER_OF_ICYCLES (cf. DecodeStatus côté app) : nombre de
         // programmes enregistrés dans le boîtier, actifs ou non.
@@ -479,8 +649,9 @@ sensor:
         id(rain_sens_temps_restant).publish_state(remaining);
 
         // 255 = valeur pas encore rafraîchie côté boîtier (comportement
-        // observé dans l'app officielle), pas "255 sondes".
-        id(rain_sens_acquasensors).publish_state(x[12]);
+        // observé dans l'app officielle), pas "255 sondes" : publié
+        // comme inconnu.
+        id(rain_sens_acquasensors).publish_state(x[12] == 255 ? NAN : (float) x[12]);
 
         // Bitmask 32 bits (x[2..5]) : bit k (0=LSB) au bit (k%8) de x[5-k/8]
         auto zone_bit = [&](int k) -> bool {
@@ -529,6 +700,8 @@ sensor:
     state_class: measurement
     icon: "mdi:battery"
     update_interval: 10min
+    filters:
+      - filter_out: nan
     lambda: |-
       if (x.size() > 0) return x[0];
       return NAN;
@@ -551,12 +724,41 @@ sensor:
     # connected"), le cache reste vide et la pause n'est jamais confirmée.
     notify: false
     update_interval: 30s
+    filters:
+      - filter_out: nan
     lambda: |-
+      char hex[format_hex_pretty_size(32)];
+      format_hex_pretty_to(hex, sizeof(hex), x.data(), std::min<size_t>(x.size(), 32));
+      ESP_LOGD("rain", "OFFPERIODS lu (%u octets) : %s", (unsigned) x.size(), hex);
       if (x.size() >= 14) {
         id(rain_offperiods_raw).assign(x.begin(), x.end());
         id(rain_offperiods_valid) = true;
-        uint16_t days = ((uint16_t) x[3] << 8) | x[4];
-        id(rain_binsens_pause_active).publish_state(days > 0);
+        id(rain_offperiods_seq) += 1;
+
+        // Une off-period = 5 octets : année-1970, mois-1, jour-1, durée en
+        // jours (16 bits). Elle est active si sa durée est non nulle et que
+        // la date du jour n'a pas dépassé son dernier jour. Faute de savoir
+        // si le firmware compte le jour de fin, on retient la borne la plus
+        // longue (début + durée inclus). Sans heure valide : durée > 0 suffit.
+        auto jours_civils = [](int y, int m, int d) -> long {
+          // Nombre de jours depuis le 1970-01-01 (algorithme de H. Hinnant).
+          y -= m <= 2;
+          long era = (y >= 0 ? y : y - 399) / 400;
+          long yoe = y - era * 400;
+          long doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+          long doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+          return era * 146097 + doe - 719468;
+        };
+        auto t = id(rain_sntp_time).now();
+        long aujourdhui = t.is_valid() ? jours_civils(t.year, t.month, t.day_of_month) : -1;
+        auto off_active = [&](int base) -> bool {
+          uint16_t days = ((uint16_t) x[base + 3] << 8) | x[base + 4];
+          if (days == 0) return false;
+          if (aujourdhui < 0) return true;
+          long debut = jours_civils(1970 + x[base], x[base + 1] + 1, x[base + 2] + 1);
+          return aujourdhui <= debut + days;
+        };
+        id(rain_binsens_pause_active).publish_state(off_active(0) || off_active(5));
       }
       return x.size();
 
@@ -564,13 +766,16 @@ sensor:
     name: "${rain_nom_zone_active}"
     id: rain_sens_zone_active
     icon: "mdi:sprinkler-variant"
+    accuracy_decimals: 0
 
   - platform: template
     name: "${rain_nom_temps_restant}"
     id: rain_sens_temps_restant
     icon: "mdi:timer-sand"
     unit_of_measurement: "s"
+    device_class: duration
     state_class: measurement
+    accuracy_decimals: 0
 
   # Anciennement "Cycles d'arrosage" : ce n'est pas un compteur
   # d'arrosages mais le nombre de programmes (iCycles) stockés dans le
@@ -586,6 +791,14 @@ sensor:
     name: "${rain_nom_sondes_acqua}"
     id: rain_sens_acquasensors
     icon: "mdi:water-thermometer-outline"
+    entity_category: diagnostic
+    accuracy_decimals: 0
+
+  # Octet 6 de STATUS tel quel, pour établir son sens (voir README).
+  - platform: template
+    name: "${rain_nom_pluie_brut}"
+    id: rain_sens_pluie_brut
+    icon: "mdi:weather-rainy"
     entity_category: diagnostic
     accuracy_decimals: 0
 
@@ -641,7 +854,7 @@ binary_sensor:
     device_class: problem
     entity_category: diagnostic
 
-  # STATUS_FLAG (x[0..1] de STATUS) : jamais décodé avant ce patch.
+  # STATUS_FLAG (x[0..1] de STATUS).
   - platform: template
     name: "${rain_nom_mdp_defaut}"
     id: rain_binsens_mdp_defaut
@@ -689,10 +902,61 @@ binary_sensor:
     device_class: connectivity
     entity_category: diagnostic
 
+# Une vanne par zone : ouvrir = arrosage de la zone avec sa durée ("Durée
+# zone N"), fermer = fermeture si c'est cette zone qui arrose. L'état suit
+# le boîtier (quelques secondes de retard, davantage pendant une coupure
+# BLE) : la vanne repasse seule à "fermée" quand le boîtier coupe en fin de
+# durée.
+valve:
+  - platform: template
+    name: "${rain_nom_vanne_z1}"
+    id: rain_vanne_z1
+    device_class: water
+    lambda: |-
+      float z = id(rain_sens_zone_active).state;
+      bool ouverte = id(rain_binsens_vanne).state && !std::isnan(z) && (int) z == 1;
+      return ouverte ? VALVE_OPEN : VALVE_CLOSED;
+    open_action:
+      - script.execute:
+          id: rain_arrosage_manuel
+          zone: 1
+          minutes: !lambda return (int) id(rain_duree_z1).state;
+    close_action:
+      - script.execute:
+          id: rain_fermeture_zone
+          zone: 1
+    stop_action:
+      - script.execute:
+          id: rain_fermeture_zone
+          zone: 1
+
+  - platform: template
+    name: "${rain_nom_vanne_z2}"
+    id: rain_vanne_z2
+    device_class: water
+    lambda: |-
+      float z = id(rain_sens_zone_active).state;
+      bool ouverte = id(rain_binsens_vanne).state && !std::isnan(z) && (int) z == 2;
+      return ouverte ? VALVE_OPEN : VALVE_CLOSED;
+    open_action:
+      - script.execute:
+          id: rain_arrosage_manuel
+          zone: 2
+          minutes: !lambda return (int) id(rain_duree_z2).state;
+    close_action:
+      - script.execute:
+          id: rain_fermeture_zone
+          zone: 2
+    stop_action:
+      - script.execute:
+          id: rain_fermeture_zone
+          zone: 2
+
 button:
   # Commandes : 0x04 normal, 0x05 start manual, 0x06 stop, 0x08 close all.
   # Les séquences, la vérification et les nouvelles tentatives sont dans
-  # les scripts rain_fermeture_vanne / rain_arrosage_manuel.
+  # les scripts rain_arrosage_manuel / rain_fermeture_vanne /
+  # rain_pause_commande.
   - platform: template
     name: "${rain_nom_fermer_vanne}"
     on_press:
@@ -701,17 +965,24 @@ button:
   - platform: template
     name: "${rain_nom_arrosage_manuel}"
     on_press:
-      - script.execute: rain_arrosage_manuel
+      - script.execute:
+          id: rain_arrosage_manuel
+          zone: !lambda return (int) id(rain_zone_manuelle).state;
+          minutes: !lambda return (int) id(rain_duree_arrosage).state;
 
   - platform: template
     name: "${rain_nom_pause}"
     on_press:
-      - script.execute: rain_do_pause
+      - script.execute:
+          id: rain_pause_commande
+          jours: !lambda return (int) id(rain_duree_pause).state;
 
   - platform: template
     name: "${rain_nom_annuler_pause}"
     on_press:
-      - script.execute: rain_do_unpause
+      - script.execute:
+          id: rain_pause_commande
+          jours: 0
 
   - platform: template
     name: "${rain_nom_sync_heure}"

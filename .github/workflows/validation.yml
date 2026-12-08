@@ -99,18 +99,27 @@ jobs:
           ! grep -q 'name: Fermer la vanne' ci-build/en.txt
           ! grep -q 'rain_nom_' <(grep ' name: ' ci-build/fr.txt ci-build/en.txt)
 
+      # Aucun nom existant ne doit changer ; tout nouveau nom doit être
+      # ajouté aux fichiers de référence .github/noms_entites_*.txt.
+      - name: Vérifier la non-régression des noms d'entités
+        run: python .github/scripts/verifier_noms.py ci-build/fr.txt ci-build/en.txt
+
       - uses: actions/cache@v6
         with:
           path: |
             ~/.platformio
             ci-build/.esphome
-          key: esphome-${{ runner.os }}-${{ hashFiles('rain_pure_vision.yaml', 'proxy_rain_vision_pure.yml') }}
+          key: esphome-${{ runner.os }}-${{ hashFiles('rain_pure_vision.yaml', 'proxy_rain_vision_pure.yml', '.github/workflows/validation.yml') }}
           restore-keys: esphome-${{ runner.os }}-
 
       # La compilation vérifie aussi le code C++ des lambdas, que la
       # validation YAML ne contrôle pas.
       - name: Compiler l'exemple autonome
         run: esphome compile ci-build/dedie.yaml
+
+      # ESP32-S3 avec proxy Bluetooth et horloge Home Assistant.
+      - name: Compiler l'intégration dans un appareil existant
+        run: esphome compile ci-build/existant.yaml
 
   blueprint:
     name: Blueprint Home Assistant
