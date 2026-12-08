@@ -34,8 +34,8 @@ api:
       then:
         - script.execute:
             id: rain_arrosage_manuel
-            zone: !lambda return std::max(1, std::min(32, zone));
-            minutes: !lambda return std::max(1, std::min(60, minutes));
+            zone: !lambda return std::clamp<int>((int) zone, 1, 32);
+            minutes: !lambda return std::clamp<int>((int) minutes, 1, 60);
 
     # Fermeture de la vanne (toutes les zones), vérifiée et réessayée.
     - action: fermer_vanne
@@ -50,4 +50,4 @@ api:
       then:
         - script.execute:
             id: rain_pause_commande
-            jours: !lambda return std::max(0, std::min(14, jours));
+            jours: !lambda return std::clamp<int>((int) jours, 0, 14);
