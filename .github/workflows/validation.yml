@@ -10,6 +10,11 @@ on:
     branches: [main]
   workflow_dispatch:
 
+# Moindre privilège : les jobs ne font que lire le dépôt (alerte CodeQL
+# « Workflow does not contain permissions » sinon).
+permissions:
+  contents: read
+
 jobs:
   esphome:
     name: ESPHome (validation + compilation)
