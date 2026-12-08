@@ -180,7 +180,7 @@ blueprint:
           domain: input_number
     notify_entity:
       name: Entité de notification iOS/Android
-      description: "Ex. notify.mon_telephone. Lisser vide pour ignorer les alertes."
+      description: "Ex. notify.mon_telephone. Laisser vide pour ignorer les alertes."
       default: ""
       selector:
         entity:
