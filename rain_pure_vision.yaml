@@ -605,6 +605,7 @@ sensor:
     name: "${rain_nom_fsm}"
     icon: "mdi:state-machine"
     entity_category: diagnostic
+    state_class: measurement
     accuracy_decimals: 0
     service_uuid: '0200E000-4201-37BB-EA11-42A458AA4846'
     characteristic_uuid: '0200E001-4201-37BB-EA11-42A458AA4846' # STATUS
@@ -712,6 +713,7 @@ sensor:
     id: rain_offperiods_raw_sensor
     name: "${rain_nom_offperiods}"
     entity_category: diagnostic
+    state_class: measurement
     accuracy_decimals: 0
     service_uuid: '0200E000-4201-37BB-EA11-42A458AA4846'
     characteristic_uuid: '0200E003-4201-37BB-EA11-42A458AA4846'
@@ -766,6 +768,9 @@ sensor:
     name: "${rain_nom_zone_active}"
     id: rain_sens_zone_active
     icon: "mdi:sprinkler-variant"
+    # state_class : sans unité ni classe d'état, Home Assistant affiche la
+    # valeur brute ("2.0") et ignore accuracy_decimals.
+    state_class: measurement
     accuracy_decimals: 0
 
   - platform: template
@@ -785,6 +790,7 @@ sensor:
     id: rain_sens_nb_programmes
     icon: "mdi:calendar-multiple"
     entity_category: diagnostic
+    state_class: measurement
     accuracy_decimals: 0
 
   - platform: template
@@ -792,6 +798,7 @@ sensor:
     id: rain_sens_acquasensors
     icon: "mdi:water-thermometer-outline"
     entity_category: diagnostic
+    state_class: measurement
     accuracy_decimals: 0
 
   # Octet 6 de STATUS tel quel, pour établir son sens (voir README).
@@ -800,6 +807,7 @@ sensor:
     id: rain_sens_pluie_brut
     icon: "mdi:weather-rainy"
     entity_category: diagnostic
+    state_class: measurement
     accuracy_decimals: 0
 
 binary_sensor:
