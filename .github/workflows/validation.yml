@@ -136,3 +136,8 @@ jobs:
 
       - name: Vérifier les blueprints (FR + EN)
         run: python .github/scripts/verifier_blueprint.py
+
+      # La version anglaise est générée à partir de la française : elle
+      # doit être à jour, sans texte français oublié.
+      - name: Vérifier que le blueprint anglais est à jour
+        run: python .github/scripts/generer_blueprint_en.py --verifier

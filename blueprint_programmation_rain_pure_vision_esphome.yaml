@@ -1,26 +1,26 @@
-# Arrosage programmé (Rain Pure Vision) V5.6
-# Base V5.1 + P0/P1 (restart, from, re-check BLE, durée, stop BLE)
+# Arrosage programmé (Rain Pure Vision) V5.7
 # V5.5 : entrée facultative « État de la vanne » → ouverture confirmée
 # (sinon alerte) et fin d'arrosage réelle (sinon fermeture forcée).
 # V5.6 : pluie prévue sur les N prochaines heures (prévisions horaires,
-# repli sur le journalier) ; pluie tombée récemment (capteur de cumul) ;
-# correction : avec une entité météo, humidité du sol et budget à 0 %
-# n'étaient plus jamais vérifiés.
+# repli sur le journalier) ; pluie tombée récemment (capteur de cumul).
+# V5.7 : entrée facultative « Zone en cours d'arrosage » → la fin de créneau
+# et la fermeture forcée ne coupent plus l'arrosage d'une autre zone ;
+# fermeture de fin de créneau vérifiée ; contrôles avant / après l'attente
+# Bluetooth regroupés dans une boucle ; syntaxe HA 2025.
 # Notifications : UNIQUEMENT notify.send_message + entité notify.*
-# (pas d'action notify.iphone_* / notify.mobile_app_* — HA 2026 les refuse)
 # Pas de sections, pas d'ancres YAML — formulaire blueprint compatible.
 
 blueprint:
-  name: Arrosage programmé (Rain Pure Vision) - V5.6
+  name: Arrosage programmé (Rain Pure Vision) - V5.7
   description: >
     Arrosage planifié avec budget saisonnier, résilience Bluetooth,
-    sécurités matérielles et notifications iPhone via notify.send_message.
+    sécurités matérielles et notifications via notify.send_message.
 
     Importer via Paramètres → Automatisations → Blueprints (pas via
     Appareils / Intégrations).
   domain: automation
   homeassistant:
-    min_version: 2024.10.0
+    min_version: 2025.4.0
   input:
     schedule_entity:
       name: Planning (helper Schedule)
@@ -51,13 +51,23 @@ blueprint:
       name: "Entité : État de la vanne (Facultatif, recommandé)"
       description: >
         Permet de vérifier que la vanne s'est réellement ouverte (alerte
-        sinon) et de notifier la fin réelle de l'arrosage (fermeture forcée
-        si la vanne reste ouverte). Vide = comportement des versions
-        précédentes (notifications sans vérification).
+        sinon), de notifier la fin réelle de l'arrosage (fermeture forcée
+        si la vanne reste ouverte) et de vérifier la fermeture en fin de
+        créneau. Vide = notifications sans vérification.
       default: ""
       selector:
         entity:
           domain: binary_sensor
+    active_zone_entity:
+      name: "Entité : Zone en cours d'arrosage (Facultatif, recommandé avec plusieurs zones)"
+      description: >
+        Avec plusieurs automatisations (une par zone), évite qu'une fin de
+        créneau ou une fermeture forcée coupe l'arrosage d'une autre zone,
+        et confirme l'ouverture même si une autre zone arrosait déjà.
+      default: ""
+      selector:
+        entity:
+          domain: sensor
     ble_sensor_entity:
       name: "Entité : Connexion BLE au boîtier"
       selector:
@@ -201,24 +211,27 @@ blueprint:
       selector:
         boolean:
 
-trigger:
-  - platform: state
+triggers:
+  - trigger: state
     entity_id: !input schedule_entity
     from: "off"
     to: "on"
     id: "start"
-  - platform: state
+  - trigger: state
     entity_id: !input schedule_entity
     from: "on"
     to: "off"
     id: "stop"
 
-action:
+actions:
   - choose:
       - conditions:
           - condition: trigger
             id: "start"
         sequence:
+          # Toutes les variables modifiées plus bas (dans la boucle ou dans
+          # un bloc if) sont déclarées ici : depuis HA 2025.4, une étape
+          # variables imbriquée met à jour la variable du niveau principal.
           - alias: "Initialiser les variables"
             variables:
               weather_entity_id: !input weather_entity
@@ -239,325 +252,213 @@ action:
               schedule_entity_id: !input schedule_entity
               duration_entity_id: !input duration_number_entity
               valve_entity_id: !input valve_sensor_entity
+              zone_entity_id: !input active_zone_entity
               forecast_hours_val: !input forecast_hours
               rain_acc_entity_id: !input rain_accumulation_entity
               rain_acc_threshold: !input rain_accumulation_threshold
               pluie_prevue_mm: -1
               pluie_prevue_libelle: ""
+              meteo_features: 0
+              d_val: 0
+              msg_prefix: ""
+              skip_blob: ""
+              skip_title: ""
+              skip_message: ""
+              attente_ble: false
 
-          - alias: "Récupérer les prévisions météo"
-            if:
-              - condition: template
-                value_template: "{{ weather_entity_id | default('') not in ['', 'none', none] }}"
-            then:
-              - variables:
-                  pluie_prevue_mm: -1
-                  meteo_features: "{{ state_attr(weather_entity_id, 'supported_features') | int(0) }}"
-              # Prévisions horaires si l'entité les fournit (bit 2) : cumul
-              # sur les N prochaines heures (heure en cours comprise).
-              - if:
-                  - condition: template
-                    value_template: "{{ meteo_features | bitwise_and(2) > 0 }}"
-                then:
-                  - action: weather.get_forecasts
-                    continue_on_error: true
-                    target:
-                      entity_id: "{{ weather_entity_id }}"
-                    data:
-                      type: hourly
-                    response_variable: rep_horaire
-                  # Recopie dans les variables du niveau principal (une
-                  # variable de réponse peut rester locale à ce bloc).
-                  - variables:
-                      pluie_prevue_mm: >
-                        {% set fc = rep_horaire[weather_entity_id].forecast | default([])
-                           if rep_horaire is defined and rep_horaire is mapping and weather_entity_id in rep_horaire
-                           else [] %}
-                        {% set debut = now() - timedelta(hours=1) %}
-                        {% set fin = now() + timedelta(hours=forecast_hours_val | int(12)) %}
-                        {% set ns = namespace(total=0, n=0) %}
-                        {% for f in fc %}
-                          {% set t = as_datetime(f.datetime) %}
-                          {% if t is not none and debut <= t < fin %}
-                            {% set ns.total = ns.total + (f.precipitation | default(0) | float(0)) %}
-                            {% set ns.n = ns.n + 1 %}
-                          {% endif %}
-                        {% endfor %}
-                        {{ (ns.total | round(1)) if ns.n > 0 else -1 }}
-                      pluie_prevue_libelle: "dans les {{ forecast_hours_val | int(12) }} prochaines heures"
-              # Sinon (ou en cas d'échec) : prévision journalière du jour.
-              - if:
-                  - condition: template
-                    value_template: "{{ pluie_prevue_mm | float(-1) < 0 and meteo_features | bitwise_and(1) > 0 }}"
-                then:
-                  - action: weather.get_forecasts
-                    continue_on_error: true
-                    target:
-                      entity_id: "{{ weather_entity_id }}"
-                    data:
-                      type: daily
-                    response_variable: rep_jour
-                  - variables:
-                      pluie_prevue_mm: >
-                        {% set fc = rep_jour[weather_entity_id].forecast | default([])
-                           if rep_jour is defined and rep_jour is mapping and weather_entity_id in rep_jour
-                           else [] %}
-                        {{ (fc[0].precipitation | default(0) | float(0)) if fc | count > 0 else -1 }}
-                      pluie_prevue_libelle: "aujourd'hui"
+          # Passe 1 : prévisions, contrôles, puis attente du Bluetooth si
+          # nécessaire. Passe 2 (seulement s'il a fallu attendre) : mêmes
+          # prévisions et contrôles, la situation ayant pu changer.
+          - alias: "Contrôles avant arrosage (refaits après une attente Bluetooth)"
+            repeat:
+              sequence:
+                - alias: "Récupérer les prévisions météo"
+                  if:
+                    - condition: template
+                      value_template: "{{ weather_entity_id | default('') not in ['', 'none', none] }}"
+                  then:
+                    - variables:
+                        pluie_prevue_mm: -1
+                        meteo_features: "{{ state_attr(weather_entity_id, 'supported_features') | int(0) }}"
+                    # Prévisions horaires si l'entité les fournit (bit 2) :
+                    # cumul sur les N prochaines heures (heure en cours comprise).
+                    - if:
+                        - condition: template
+                          value_template: "{{ meteo_features | bitwise_and(2) > 0 }}"
+                      then:
+                        - action: weather.get_forecasts
+                          continue_on_error: true
+                          target:
+                            entity_id: "{{ weather_entity_id }}"
+                          data:
+                            type: hourly
+                          response_variable: rep_horaire
+                        - variables:
+                            pluie_prevue_mm: >
+                              {% set fc = rep_horaire[weather_entity_id].forecast | default([])
+                                 if rep_horaire is defined and rep_horaire is mapping and weather_entity_id in rep_horaire
+                                 else [] %}
+                              {% set debut = now() - timedelta(hours=1) %}
+                              {% set fin = now() + timedelta(hours=forecast_hours_val | int(12)) %}
+                              {% set ns = namespace(total=0, n=0) %}
+                              {% for f in fc %}
+                                {% set t = as_datetime(f.datetime) %}
+                                {% if t is not none and debut <= t < fin %}
+                                  {% set ns.total = ns.total + (f.precipitation | default(0) | float(0)) %}
+                                  {% set ns.n = ns.n + 1 %}
+                                {% endif %}
+                              {% endfor %}
+                              {{ (ns.total | round(1)) if ns.n > 0 else -1 }}
+                            pluie_prevue_libelle: "dans les {{ forecast_hours_val | int(12) }} prochaines heures"
+                    # Sinon (ou en cas d'échec) : prévision journalière du jour.
+                    - if:
+                        - condition: template
+                          value_template: "{{ pluie_prevue_mm | float(-1) < 0 and meteo_features | bitwise_and(1) > 0 }}"
+                      then:
+                        - action: weather.get_forecasts
+                          continue_on_error: true
+                          target:
+                            entity_id: "{{ weather_entity_id }}"
+                          data:
+                            type: daily
+                          response_variable: rep_jour
+                        - variables:
+                            pluie_prevue_mm: >
+                              {% set fc = rep_jour[weather_entity_id].forecast | default([])
+                                 if rep_jour is defined and rep_jour is mapping and weather_entity_id in rep_jour
+                                 else [] %}
+                              {{ (fc[0].precipitation | default(0) | float(0)) if fc | count > 0 else -1 }}
+                            pluie_prevue_libelle: "aujourd'hui"
 
-          - alias: "Évaluer les conditions d'annulation (avant BLE)"
-            variables:
-              d_val: >
-                {% set base = d_val_base | float(1) %}
-                {% set budget = 100.0 %}
-                {% if b_entity | default('') not in ['', 'none', none] and states(b_entity) | is_number %}
-                  {% set budget = states(b_entity) | float(100) %}
-                {% endif %}
-                {% if budget <= 0 %}
-                  0
-                {% else %}
-                  {% set raw = (base * budget / 100) | round(0, 'half-up') | int %}
-                  {% set minutes = [raw, 1] | max %}
-                  {% set cap = state_attr(duration_entity_id, 'max') %}
-                  {% set cap = cap | float(60) if cap is not none else 60 %}
-                  {{ [minutes, cap | int] | min }}
-                {% endif %}
-              msg_prefix: "Zone {{ z_val }} ({{ d_val }} min) :"
-              skip_blob: >
-                {% set ns = namespace(title='', message='') %}
-                {% set pluie_tombee = states(rain_acc_entity_id) | float(-1)
-                   if rain_acc_entity_id | default('') not in ['', 'none', none] else -1 %}
-                {% set pluie_prevue = pluie_prevue_mm | float(-1) %}
-                {% if fault_entity_id | default('') not in ['', 'none', none] and is_state(fault_entity_id, 'on') %}
-                  {% set ns.title = '🚨 Défaut matériel' %}
-                  {% set ns.message = msg_prefix ~ ' Un défaut électrique est détecté sur la vanne !' %}
-                {% elif pause_entity_id | default('') not in ['', 'none', none] and is_state(pause_entity_id, 'on') %}
-                  {% set ns.title = '⏸️ Arrosage annulé' %}
-                  {% set ns.message = msg_prefix ~ ' Le boîtier est en mode Pause.' %}
-                {% elif is_state(rain_entity_id, 'on') %}
-                  {% set ns.title = '🌧️ Arrosage annulé' %}
-                  {% set ns.message = msg_prefix ~ ' Le capteur de pluie est actif.' %}
-                {% elif rain_acc_threshold | float(0) > 0 and pluie_tombee >= rain_acc_threshold | float(0) %}
-                  {% set ns.title = '🌧️ Arrosage annulé' %}
-                  {% set ns.message = msg_prefix ~ ' ' ~ pluie_tombee ~ ' mm de pluie tombés récemment (seuil : ' ~ rain_acc_threshold ~ ' mm).' %}
-                {% elif rain_threshold | float(0) > 0 and pluie_prevue >= rain_threshold | float(0) %}
-                  {% set ns.title = '🌦️ Arrosage annulé' %}
-                  {% set ns.message = msg_prefix ~ ' ' ~ pluie_prevue ~ ' mm de pluie prévus ' ~ pluie_prevue_libelle ~ ' (seuil : ' ~ rain_threshold ~ ' mm).' %}
-                {% elif soil_entity_id | default('') not in ['', 'none', none]
-                    and states(soil_entity_id) | is_number
-                    and (states(soil_entity_id) | float(0)) >= (soil_threshold | float(0)) %}
-                  {% set ns.title = '🌱 Arrosage annulé' %}
-                  {% set ns.message = msg_prefix ~ ' Sol suffisamment humide (' ~ states(soil_entity_id) ~ '%).' %}
-                {% elif d_val | int(0) <= 0 %}
-                  {% set ns.title = '💧 Arrosage annulé' %}
-                  {% set ns.message = msg_prefix ~ ' Budget saisonnier à 0 %, arrosage ignoré.' %}
-                {% endif %}
-                {{ ns.title }}|||{{ ns.message }}
-              skip_title: "{{ skip_blob.split('|||')[0] }}"
-              skip_message: "{{ skip_blob.split('|||')[1] if skip_blob.split('|||') | length > 1 else '' }}"
+                - alias: "Évaluer les conditions d'annulation"
+                  variables:
+                    d_val: >
+                      {% set base = d_val_base | float(1) %}
+                      {% set budget = 100.0 %}
+                      {% if b_entity | default('') not in ['', 'none', none] and states(b_entity) | is_number %}
+                        {% set budget = states(b_entity) | float(100) %}
+                      {% endif %}
+                      {% if budget <= 0 %}
+                        0
+                      {% else %}
+                        {% set raw = (base * budget / 100) | round(0, 'half-up') | int %}
+                        {% set minutes = [raw, 1] | max %}
+                        {% set cap = state_attr(duration_entity_id, 'max') %}
+                        {% set cap = cap | float(60) if cap is not none else 60 %}
+                        {{ [minutes, cap | int] | min }}
+                      {% endif %}
+                    msg_prefix: "Zone {{ z_val }} ({{ d_val }} min) :"
+                    skip_blob: >
+                      {% set ns = namespace(title='', message='') %}
+                      {% set pluie_tombee = states(rain_acc_entity_id) | float(-1)
+                         if rain_acc_entity_id | default('') not in ['', 'none', none] else -1 %}
+                      {% set pluie_prevue = pluie_prevue_mm | float(-1) %}
+                      {% if fault_entity_id | default('') not in ['', 'none', none] and is_state(fault_entity_id, 'on') %}
+                        {% set ns.title = '🚨 Défaut matériel' %}
+                        {% set ns.message = msg_prefix ~ ' Un défaut électrique est détecté sur la vanne !' %}
+                      {% elif pause_entity_id | default('') not in ['', 'none', none] and is_state(pause_entity_id, 'on') %}
+                        {% set ns.title = '⏸️ Arrosage annulé' %}
+                        {% set ns.message = msg_prefix ~ ' Le boîtier est en mode Pause.' %}
+                      {% elif is_state(rain_entity_id, 'on') %}
+                        {% set ns.title = '🌧️ Arrosage annulé' %}
+                        {% set ns.message = msg_prefix ~ ' Le capteur de pluie est actif.' %}
+                      {% elif rain_acc_threshold | float(0) > 0 and pluie_tombee >= rain_acc_threshold | float(0) %}
+                        {% set ns.title = '🌧️ Arrosage annulé' %}
+                        {% set ns.message = msg_prefix ~ ' ' ~ pluie_tombee ~ ' mm de pluie tombés récemment (seuil : ' ~ rain_acc_threshold ~ ' mm).' %}
+                      {% elif rain_threshold | float(0) > 0 and pluie_prevue >= rain_threshold | float(0) %}
+                        {% set ns.title = '🌦️ Arrosage annulé' %}
+                        {% set ns.message = msg_prefix ~ ' ' ~ pluie_prevue ~ ' mm de pluie prévus ' ~ pluie_prevue_libelle ~ ' (seuil : ' ~ rain_threshold ~ ' mm).' %}
+                      {% elif soil_entity_id | default('') not in ['', 'none', none]
+                          and states(soil_entity_id) | is_number
+                          and (states(soil_entity_id) | float(0)) >= (soil_threshold | float(0)) %}
+                        {% set ns.title = '🌱 Arrosage annulé' %}
+                        {% set ns.message = msg_prefix ~ ' Sol suffisamment humide (' ~ states(soil_entity_id) ~ '%).' %}
+                      {% elif d_val | int(0) <= 0 %}
+                        {% set ns.title = '💧 Arrosage annulé' %}
+                        {% set ns.message = msg_prefix ~ ' Budget saisonnier à 0 %, arrosage ignoré.' %}
+                      {% endif %}
+                      {{ ns.title }}|||{{ ns.message }}
+                    skip_title: "{{ skip_blob.split('|||')[0] }}"
+                    skip_message: "{{ skip_blob.split('|||')[1] if skip_blob.split('|||') | length > 1 else '' }}"
 
-          - alias: "Annuler si exclusion (avant BLE)"
-            if:
-              - condition: template
-                value_template: "{{ skip_title | default('') | trim != '' }}"
-            then:
-              - if:
-                  - condition: template
-                    value_template: "{{ notify_on_skip and notify_ent | default('') not in ['', 'none', none] }}"
-                then:
-                  - action: notify.send_message
-                    continue_on_error: true
-                    target:
-                      entity_id: "{{ notify_ent }}"
-                    data:
-                      title: "{{ skip_title }}"
-                      message: "{{ skip_message }}"
-              - stop: "{{ skip_message }}"
+                - alias: "Annuler si exclusion"
+                  if:
+                    - condition: template
+                      value_template: "{{ skip_title | default('') | trim != '' }}"
+                  then:
+                    - if:
+                        - condition: template
+                          value_template: "{{ notify_on_skip and notify_ent | default('') not in ['', 'none', none] }}"
+                      then:
+                        - action: notify.send_message
+                          continue_on_error: true
+                          target:
+                            entity_id: "{{ notify_ent }}"
+                          data:
+                            title: "{{ skip_title }}"
+                            message: "{{ skip_message }}"
+                    - stop: "{{ skip_message }}"
 
-          - alias: "Attendre le BLE si nécessaire"
-            if:
-              - condition: template
-                value_template: "{{ not is_state(ble_entity_id, 'on') }}"
-            then:
-              - alias: "Attente reconnexion BLE (max 10 min) ou fin de créneau"
-                wait_for_trigger:
-                  - platform: state
-                    entity_id: !input ble_sensor_entity
-                    to: "on"
-                    id: ble_on
-                  - platform: state
-                    entity_id: !input schedule_entity
-                    from: "on"
-                    to: "off"
-                    id: schedule_off
-                timeout:
-                  minutes: 10
-                continue_on_timeout: true
+                - alias: "Attendre le BLE si nécessaire (première passe seulement)"
+                  if:
+                    - condition: template
+                      value_template: "{{ repeat.index == 1 and not is_state(ble_entity_id, 'on') }}"
+                  then:
+                    - variables:
+                        attente_ble: true
+                    - alias: "Attente reconnexion BLE (max 10 min) ou fin de créneau"
+                      wait_for_trigger:
+                        - trigger: state
+                          entity_id: !input ble_sensor_entity
+                          to: "on"
+                          id: ble_on
+                        - trigger: state
+                          entity_id: !input schedule_entity
+                          from: "on"
+                          to: "off"
+                          id: schedule_off
+                      timeout:
+                        minutes: 10
+                      continue_on_timeout: true
 
-          - alias: "Abort si le créneau est terminé pendant l'attente"
-            if:
-              - condition: template
-                value_template: "{{ not is_state(schedule_entity_id, 'on') }}"
-            then:
-              - if:
-                  - condition: template
-                    value_template: "{{ notify_on_skip and notify_ent | default('') not in ['', 'none', none] }}"
-                then:
-                  - action: notify.send_message
-                    continue_on_error: true
-                    target:
-                      entity_id: "{{ notify_ent }}"
-                    data:
-                      title: "⏰ Arrosage annulé"
-                      message: "{{ msg_prefix }} Le créneau du planning s'est terminé pendant l'attente Bluetooth."
-              - stop: "Créneau terminé pendant l'attente BLE."
+                    - alias: "Abort si le créneau est terminé pendant l'attente"
+                      if:
+                        - condition: template
+                          value_template: "{{ not is_state(schedule_entity_id, 'on') }}"
+                      then:
+                        - if:
+                            - condition: template
+                              value_template: "{{ notify_on_skip and notify_ent | default('') not in ['', 'none', none] }}"
+                          then:
+                            - action: notify.send_message
+                              continue_on_error: true
+                              target:
+                                entity_id: "{{ notify_ent }}"
+                              data:
+                                title: "⏰ Arrosage annulé"
+                                message: "{{ msg_prefix }} Le créneau du planning s'est terminé pendant l'attente Bluetooth."
+                        - stop: "Créneau terminé pendant l'attente BLE."
 
-          - alias: "Abort si le BLE n'est toujours pas joignable"
-            if:
-              - condition: template
-                value_template: "{{ not is_state(ble_entity_id, 'on') }}"
-            then:
-              - if:
-                  - condition: template
-                    value_template: "{{ notify_ent | default('') not in ['', 'none', none] }}"
-                then:
-                  - action: notify.send_message
-                    continue_on_error: true
-                    target:
-                      entity_id: "{{ notify_ent }}"
-                    data:
-                      title: "📡 Arrosage impossible"
-                      message: "{{ msg_prefix }} Boîtier injoignable en Bluetooth après 10 minutes d'attente."
-              - stop: "Arrêt de l'automatisation : BLE injoignable."
-
-          - alias: "Re-récupérer les prévisions météo (après attente)"
-            if:
-              - condition: template
-                value_template: "{{ weather_entity_id | default('') not in ['', 'none', none] }}"
-            then:
-              - variables:
-                  pluie_prevue_mm: -1
-                  meteo_features: "{{ state_attr(weather_entity_id, 'supported_features') | int(0) }}"
-              # Prévisions horaires si l'entité les fournit (bit 2) : cumul
-              # sur les N prochaines heures (heure en cours comprise).
-              - if:
-                  - condition: template
-                    value_template: "{{ meteo_features | bitwise_and(2) > 0 }}"
-                then:
-                  - action: weather.get_forecasts
-                    continue_on_error: true
-                    target:
-                      entity_id: "{{ weather_entity_id }}"
-                    data:
-                      type: hourly
-                    response_variable: rep_horaire
-                  # Recopie dans les variables du niveau principal (une
-                  # variable de réponse peut rester locale à ce bloc).
-                  - variables:
-                      pluie_prevue_mm: >
-                        {% set fc = rep_horaire[weather_entity_id].forecast | default([])
-                           if rep_horaire is defined and rep_horaire is mapping and weather_entity_id in rep_horaire
-                           else [] %}
-                        {% set debut = now() - timedelta(hours=1) %}
-                        {% set fin = now() + timedelta(hours=forecast_hours_val | int(12)) %}
-                        {% set ns = namespace(total=0, n=0) %}
-                        {% for f in fc %}
-                          {% set t = as_datetime(f.datetime) %}
-                          {% if t is not none and debut <= t < fin %}
-                            {% set ns.total = ns.total + (f.precipitation | default(0) | float(0)) %}
-                            {% set ns.n = ns.n + 1 %}
-                          {% endif %}
-                        {% endfor %}
-                        {{ (ns.total | round(1)) if ns.n > 0 else -1 }}
-                      pluie_prevue_libelle: "dans les {{ forecast_hours_val | int(12) }} prochaines heures"
-              # Sinon (ou en cas d'échec) : prévision journalière du jour.
-              - if:
-                  - condition: template
-                    value_template: "{{ pluie_prevue_mm | float(-1) < 0 and meteo_features | bitwise_and(1) > 0 }}"
-                then:
-                  - action: weather.get_forecasts
-                    continue_on_error: true
-                    target:
-                      entity_id: "{{ weather_entity_id }}"
-                    data:
-                      type: daily
-                    response_variable: rep_jour
-                  - variables:
-                      pluie_prevue_mm: >
-                        {% set fc = rep_jour[weather_entity_id].forecast | default([])
-                           if rep_jour is defined and rep_jour is mapping and weather_entity_id in rep_jour
-                           else [] %}
-                        {{ (fc[0].precipitation | default(0) | float(0)) if fc | count > 0 else -1 }}
-                      pluie_prevue_libelle: "aujourd'hui"
-
-          - alias: "Évaluer les conditions d'annulation (après BLE)"
-            variables:
-              d_val: >
-                {% set base = d_val_base | float(1) %}
-                {% set budget = 100.0 %}
-                {% if b_entity | default('') not in ['', 'none', none] and states(b_entity) | is_number %}
-                  {% set budget = states(b_entity) | float(100) %}
-                {% endif %}
-                {% if budget <= 0 %}
-                  0
-                {% else %}
-                  {% set raw = (base * budget / 100) | round(0, 'half-up') | int %}
-                  {% set minutes = [raw, 1] | max %}
-                  {% set cap = state_attr(duration_entity_id, 'max') %}
-                  {% set cap = cap | float(60) if cap is not none else 60 %}
-                  {{ [minutes, cap | int] | min }}
-                {% endif %}
-              msg_prefix: "Zone {{ z_val }} ({{ d_val }} min) :"
-              skip_blob: >
-                {% set ns = namespace(title='', message='') %}
-                {% set pluie_tombee = states(rain_acc_entity_id) | float(-1)
-                   if rain_acc_entity_id | default('') not in ['', 'none', none] else -1 %}
-                {% set pluie_prevue = pluie_prevue_mm | float(-1) %}
-                {% if fault_entity_id | default('') not in ['', 'none', none] and is_state(fault_entity_id, 'on') %}
-                  {% set ns.title = '🚨 Défaut matériel' %}
-                  {% set ns.message = msg_prefix ~ ' Un défaut électrique est détecté sur la vanne !' %}
-                {% elif pause_entity_id | default('') not in ['', 'none', none] and is_state(pause_entity_id, 'on') %}
-                  {% set ns.title = '⏸️ Arrosage annulé' %}
-                  {% set ns.message = msg_prefix ~ ' Le boîtier est en mode Pause.' %}
-                {% elif is_state(rain_entity_id, 'on') %}
-                  {% set ns.title = '🌧️ Arrosage annulé' %}
-                  {% set ns.message = msg_prefix ~ ' Le capteur de pluie est actif.' %}
-                {% elif rain_acc_threshold | float(0) > 0 and pluie_tombee >= rain_acc_threshold | float(0) %}
-                  {% set ns.title = '🌧️ Arrosage annulé' %}
-                  {% set ns.message = msg_prefix ~ ' ' ~ pluie_tombee ~ ' mm de pluie tombés récemment (seuil : ' ~ rain_acc_threshold ~ ' mm).' %}
-                {% elif rain_threshold | float(0) > 0 and pluie_prevue >= rain_threshold | float(0) %}
-                  {% set ns.title = '🌦️ Arrosage annulé' %}
-                  {% set ns.message = msg_prefix ~ ' ' ~ pluie_prevue ~ ' mm de pluie prévus ' ~ pluie_prevue_libelle ~ ' (seuil : ' ~ rain_threshold ~ ' mm).' %}
-                {% elif soil_entity_id | default('') not in ['', 'none', none]
-                    and states(soil_entity_id) | is_number
-                    and (states(soil_entity_id) | float(0)) >= (soil_threshold | float(0)) %}
-                  {% set ns.title = '🌱 Arrosage annulé' %}
-                  {% set ns.message = msg_prefix ~ ' Sol suffisamment humide (' ~ states(soil_entity_id) ~ '%).' %}
-                {% elif d_val | int(0) <= 0 %}
-                  {% set ns.title = '💧 Arrosage annulé' %}
-                  {% set ns.message = msg_prefix ~ ' Budget saisonnier à 0 %, arrosage ignoré.' %}
-                {% endif %}
-                {{ ns.title }}|||{{ ns.message }}
-              skip_title: "{{ skip_blob.split('|||')[0] }}"
-              skip_message: "{{ skip_blob.split('|||')[1] if skip_blob.split('|||') | length > 1 else '' }}"
-
-          - alias: "Annuler si exclusion (après BLE)"
-            if:
-              - condition: template
-                value_template: "{{ skip_title | default('') | trim != '' }}"
-            then:
-              - if:
-                  - condition: template
-                    value_template: "{{ notify_on_skip and notify_ent | default('') not in ['', 'none', none] }}"
-                then:
-                  - action: notify.send_message
-                    continue_on_error: true
-                    target:
-                      entity_id: "{{ notify_ent }}"
-                    data:
-                      title: "{{ skip_title }}"
-                      message: "{{ skip_message }}"
-              - stop: "{{ skip_message }}"
+                    - alias: "Abort si le BLE n'est toujours pas joignable"
+                      if:
+                        - condition: template
+                          value_template: "{{ not is_state(ble_entity_id, 'on') }}"
+                      then:
+                        - if:
+                            - condition: template
+                              value_template: "{{ notify_ent | default('') not in ['', 'none', none] }}"
+                          then:
+                            - action: notify.send_message
+                              continue_on_error: true
+                              target:
+                                entity_id: "{{ notify_ent }}"
+                              data:
+                                title: "📡 Arrosage impossible"
+                                message: "{{ msg_prefix }} Boîtier injoignable en Bluetooth après 10 minutes d'attente."
+                        - stop: "Arrêt de l'automatisation : BLE injoignable."
+              until:
+                - condition: template
+                  value_template: "{{ repeat.index >= 2 or not attente_ble }}"
 
           - alias: "Régler la zone"
             action: number.set_value
@@ -588,8 +489,9 @@ action:
 
           # Le proxy attend la connexion BLE, vérifie et réessaie jusqu'à
           # 3 fois (≈ 6 min au pire) : on attend l'ouverture sur la même
-          # durée. last_changed postérieur à la commande = ouverture
-          # consécutive à CETTE commande, pas un état antérieur.
+          # durée. Avec l'entité « Zone en cours d'arrosage » : vanne ouverte
+          # sur CETTE zone. Sans elle : last_changed postérieur à la commande
+          # (ouverture consécutive à cette commande, pas un état antérieur).
           - alias: "Confirmer l'ouverture de la vanne"
             if:
               - condition: template
@@ -597,7 +499,9 @@ action:
             then:
               - wait_template: >
                   {{ is_state(valve_entity_id, 'on')
-                     and as_timestamp(states[valve_entity_id].last_changed, 0) >= t_press_ts | float(0) }}
+                     and ((states(zone_entity_id) | int(0) == z_val | int(0))
+                          if zone_entity_id | default('') not in ['', 'none', none]
+                          else (as_timestamp(states[valve_entity_id].last_changed, 0) >= t_press_ts | float(0))) }}
                 timeout:
                   minutes: 6
                 continue_on_timeout: true
@@ -633,6 +537,9 @@ action:
                     {% if valve_entity_id | default('') not in ['', 'none', none] %}Vanne ouverte{% else %}Démarrage demandé{% endif %}
                     pour la Zone {{ z_val }} ({{ d_val }} minutes).
 
+          # « Notre zone arrose » : vanne ouverte et, si l'entité est
+          # fournie, zone en cours = cette zone (une autre zone ouverte
+          # entre-temps ne compte pas comme notre arrosage).
           - alias: "Suivre la fin de l'arrosage"
             if:
               - condition: template
@@ -642,7 +549,10 @@ action:
                   t_open_ts: "{{ as_timestamp(now()) }}"
               # Le boîtier coupe lui-même après d_val minutes ; 5 min de marge
               # couvrent les trous de connexion BLE avant remontée de l'état.
-              - wait_template: "{{ is_state(valve_entity_id, 'off') }}"
+              - wait_template: >
+                  {{ not (is_state(valve_entity_id, 'on')
+                     and (zone_entity_id | default('') in ['', 'none', none]
+                          or states(zone_entity_id) | int(0) == z_val | int(0))) }}
                 timeout:
                   minutes: "{{ d_val | int(1) + 5 }}"
                 continue_on_timeout: true
@@ -696,6 +606,10 @@ action:
                       title: "✅ Arrosage terminé"
                       message: "Zone {{ z_val }} : cycle de {{ d_val }} min terminé."
 
+      # Fin de créneau. La commande « Fermer la vanne » du boîtier ferme
+      # TOUTES les zones : on ne l'envoie que si notre zone arrose (ou si on
+      # ne peut pas le savoir). Le proxy attend lui-même le Bluetooth et
+      # réessaie : pas d'attente ici.
       - conditions:
           - condition: trigger
             id: "stop"
@@ -705,30 +619,70 @@ action:
               notify_ent: !input notify_entity
               notify_on_complete: !input notify_on_complete
               z_val: !input zone_value
-              ble_entity_id: !input ble_sensor_entity
+              valve_entity_id: !input valve_sensor_entity
+              zone_entity_id: !input active_zone_entity
 
-          - alias: "Attendre le BLE pour fermer la vanne (max 2 min)"
+          - alias: "Rien à fermer si la vanne est déjà fermée"
             if:
               - condition: template
-                value_template: "{{ not is_state(ble_entity_id, 'on') }}"
+                value_template: >
+                  {{ valve_entity_id | default('') not in ['', 'none', none]
+                     and is_state(valve_entity_id, 'off') }}
             then:
-              - wait_for_trigger:
-                  - platform: state
-                    entity_id: !input ble_sensor_entity
-                    to: "on"
-                    id: ble_on
+              - stop: "Vanne déjà fermée."
+
+          - alias: "Ne pas couper l'arrosage d'une autre zone"
+            if:
+              - condition: template
+                value_template: >
+                  {{ zone_entity_id | default('') not in ['', 'none', none]
+                     and states(zone_entity_id) | is_number
+                     and states(zone_entity_id) | int(0) != z_val | int(0) }}
+            then:
+              - stop: "Notre zone n'arrose pas (autre zone ou aucune)."
+
+          - alias: "Fermer la vanne"
+            action: button.press
+            target:
+              entity_id: !input stop_button_entity
+
+          - alias: "Vérifier la fermeture"
+            if:
+              - condition: template
+                value_template: "{{ valve_entity_id | default('') not in ['', 'none', none] }}"
+            then:
+              - wait_template: "{{ is_state(valve_entity_id, 'off') }}"
                 timeout:
-                  minutes: 2
+                  minutes: 6
                 continue_on_timeout: true
-
-          - alias: "Fermer la vanne si BLE joignable"
-            if:
-              - condition: template
-                value_template: "{{ is_state(ble_entity_id, 'on') }}"
-            then:
-              - action: button.press
-                target:
-                  entity_id: !input stop_button_entity
+              - if:
+                  - condition: template
+                    value_template: "{{ wait.completed }}"
+                then:
+                  - if:
+                      - condition: template
+                        value_template: "{{ notify_on_complete and notify_ent | default('') not in ['', 'none', none] }}"
+                    then:
+                      - action: notify.send_message
+                        continue_on_error: true
+                        target:
+                          entity_id: "{{ notify_ent }}"
+                        data:
+                          title: "🔒 Vanne fermée"
+                          message: "Zone {{ z_val }} : fin de créneau, vanne fermée."
+                else:
+                  - if:
+                      - condition: template
+                        value_template: "{{ notify_ent | default('') not in ['', 'none', none] }}"
+                    then:
+                      - action: notify.send_message
+                        continue_on_error: true
+                        target:
+                          entity_id: "{{ notify_ent }}"
+                        data:
+                          title: "⚠️ Fermeture non confirmée"
+                          message: "Zone {{ z_val }} : fin de créneau, la vanne est toujours ouverte 6 min après la demande de fermeture."
+            else:
               - if:
                   - condition: template
                     value_template: "{{ notify_on_complete and notify_ent | default('') not in ['', 'none', none] }}"
@@ -738,20 +692,7 @@ action:
                     target:
                       entity_id: "{{ notify_ent }}"
                     data:
-                      title: "🔒 Vanne fermée"
-                      message: "Zone {{ z_val }} : fin de créneau, vanne fermée."
-            else:
-              - if:
-                  - condition: template
-                    value_template: "{{ notify_ent | default('') not in ['', 'none', none] }}"
-                then:
-                  - action: notify.send_message
-                    continue_on_error: true
-                    target:
-                      entity_id: "{{ notify_ent }}"
-                    data:
-                      title: "📡 Fermeture impossible"
-                      message: "Zone {{ z_val }} : boîtier injoignable en Bluetooth, la vanne n'a pas pu être fermée."
-              - stop: "Fermeture impossible : BLE injoignable."
+                      title: "🔒 Fermeture demandée"
+                      message: "Zone {{ z_val }} : fin de créneau, fermeture de la vanne demandée."
 
 mode: restart
