@@ -5,8 +5,8 @@ Usage : python verifier_noms.py <config_fr.txt> <config_en.txt>
 (sorties de `esphome config` pour un appareil en français et en anglais)
 
 Vérifie :
-- que chaque clé rain_nom_* du package existe dans langues/en.yaml, et
-  inversement ;
+- que chaque clé rain_nom_*, rain_txt_* et rain_unite_* du package existe
+  dans langues/en.yaml, et inversement ;
 - que les fichiers de référence .github/noms_entites_fr.txt et _en.txt
   correspondent exactement aux noms déclarés dans les substitutions (un nom
   ajouté doit y être ajouté dans la même PR, un nom existant ne doit jamais
@@ -32,10 +32,10 @@ class Tolerant(yaml.SafeLoader):
 Tolerant.add_multi_constructor("!", lambda loader, suffix, node: None)
 
 
-def substitutions(fichier):
+def substitutions(fichier, prefixes=("rain_nom_",)):
     with open(fichier, encoding="utf-8") as f:
         doc = yaml.load(f, Loader=Tolerant)
-    return {k: v for k, v in doc["substitutions"].items() if k.startswith("rain_nom_")}
+    return {k: v for k, v in doc["substitutions"].items() if k.startswith(prefixes)}
 
 
 def reference(fichier):
@@ -66,8 +66,11 @@ def main():
     erreurs = []
     fr = substitutions(PACKAGE)
     en = {**fr, **substitutions(LANGUE_EN)}
-    manquantes = sorted(set(fr) - set(substitutions(LANGUE_EN)))
-    en_trop = sorted(set(substitutions(LANGUE_EN)) - set(fr))
+    textes = ("rain_nom_", "rain_txt_", "rain_unite_")
+    cles_fr = set(substitutions(PACKAGE, textes))
+    cles_en = set(substitutions(LANGUE_EN, textes))
+    manquantes = sorted(cles_fr - cles_en)
+    en_trop = sorted(cles_en - cles_fr)
     if manquantes:
         erreurs.append(f"{LANGUE_EN} : traduction manquante pour {manquantes}")
     if en_trop:

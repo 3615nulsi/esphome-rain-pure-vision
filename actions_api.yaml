@@ -1,0 +1,53 @@
+# Actions Home Assistant pour le package Rain Pure Vision (facultatif).
+# Home Assistant actions for the Rain Pure Vision package (optional).
+#
+# À ajouter APRÈS rain_pure_vision.yaml dans la liste files: du package,
+# sur un appareil qui utilise déjà l'API native ESPHome (bloc api:) :
+# Add it AFTER rain_pure_vision.yaml in the package's files: list, on a
+# device that already uses the native ESPHome API (api: block):
+#
+#   packages:
+#     rain_pure_vision:
+#       url: https://github.com/3615nulsi/esphome-rain-pure-vision
+#       ref: main
+#       files: [rain_pure_vision.yaml, actions_api.yaml]
+#       refresh: 1d
+#
+# Dans Home Assistant, les actions s'appellent
+# esphome.<nom_de_l_appareil>_arroser, ..._fermer_vanne et ..._mettre_en_pause.
+# In Home Assistant, the actions are named
+# esphome.<device_name>_arroser, ..._fermer_vanne and ..._mettre_en_pause.
+#
+# Ne pas renommer ces actions après publication : les automatisations qui
+# les appellent cesseraient de fonctionner.
+# Do not rename these actions once published: automations calling them
+# would stop working.
+
+api:
+  actions:
+    # Arrosage d'une zone (1 à 32) pendant 1 à 60 minutes, vérifié et
+    # réessayé comme le bouton « Arrosage manuel ».
+    - action: arroser
+      variables:
+        zone: int
+        minutes: int
+      then:
+        - script.execute:
+            id: rain_arrosage_manuel
+            zone: !lambda return std::max(1, std::min(32, zone));
+            minutes: !lambda return std::max(1, std::min(60, minutes));
+
+    # Fermeture de la vanne (toutes les zones), vérifiée et réessayée.
+    - action: fermer_vanne
+      then:
+        - script.execute: rain_fermeture_vanne
+
+    # Pause des programmes du boîtier : jours de 1 à 14, 0 = annuler la
+    # pause.
+    - action: mettre_en_pause
+      variables:
+        jours: int
+      then:
+        - script.execute:
+            id: rain_pause_commande
+            jours: !lambda return std::max(0, std::min(14, jours));

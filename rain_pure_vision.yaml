@@ -74,6 +74,15 @@ substitutions:
   rain_nom_duree_z1: "Durée zone 1"
   rain_nom_duree_z2: "Durée zone 2"
   rain_nom_pluie_brut: "Capteur de pluie (valeur brute)"
+  # Ajoutés en v1.4.0 (mêmes règles : ne plus jamais les changer)
+  rain_nom_connexion_autorisee: "Connexion au boîtier autorisée"
+  rain_nom_etat_boitier: "État du boîtier"
+  rain_nom_fin_pause: "Fin de la pause"
+  # Textes affichés comme valeurs (modifiables sans casser d'entité)
+  rain_txt_fsm_1: "Délai avant départ"
+  rain_txt_fsm_2: "Cycle terminé"
+  rain_txt_fsm_autre: "État"
+  rain_txt_aucune_pause: "Aucune pause"
 
 esp32_ble:
   io_capability: none
@@ -620,6 +629,14 @@ sensor:
       if (x.size() < 8) return NAN;
       uint8_t fsm_state = x[7]; // 1 = délai avant départ, 2 = cycle terminé
 
+      // Libellé de la FSM : seuls les états 1 et 2 sont identifiés.
+      std::string etat;
+      if (fsm_state == 1) etat = "${rain_txt_fsm_1}";
+      else if (fsm_state == 2) etat = "${rain_txt_fsm_2}";
+      else etat = std::string("${rain_txt_fsm_autre} ") + std::to_string(fsm_state);
+      if (!id(rain_txt_etat).has_state() || id(rain_txt_etat).state != etat)
+        id(rain_txt_etat).publish_state(etat);
+
       // STATUS_FLAG, 16 bits sur x[0..1] : bit k (0=LSB) vient de x[1] pour
       // k=0..7, et du bit 0 de x[0] pour k=8 (cf. UIntToStatus côté app).
       id(rain_binsens_mdp_defaut).publish_state(x[1] & 0x01);
@@ -761,6 +778,36 @@ sensor:
           return aujourdhui <= debut + days;
         };
         id(rain_binsens_pause_active).publish_state(off_active(0) || off_active(5));
+
+        // "Fin de la pause" : dernier jour de pause selon la même règle
+        // (début + durée), au format AAAA-MM-JJ ; la plus tardive des deux
+        // off-periods actives.
+        long fin = -1;
+        for (int base : {0, 5}) {
+          if (!off_active(base)) continue;
+          uint16_t days = ((uint16_t) x[base + 3] << 8) | x[base + 4];
+          long f = jours_civils(1970 + x[base], x[base + 1] + 1, x[base + 2] + 1) + days;
+          if (f > fin) fin = f;
+        }
+        std::string fin_txt = "${rain_txt_aucune_pause}";
+        if (fin >= 0) {
+          // Jours depuis 1970 -> date (algorithme de H. Hinnant).
+          long z = fin + 719468;
+          long era = (z >= 0 ? z : z - 146096) / 146097;
+          long doe = z - era * 146097;
+          long yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+          long y = yoe + era * 400;
+          long doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+          long mp = (5 * doy + 2) / 153;
+          long d = doy - (153 * mp + 2) / 5 + 1;
+          long m = mp < 10 ? mp + 3 : mp - 9;
+          if (m <= 2) y += 1;
+          char buf[16];
+          snprintf(buf, sizeof(buf), "%04ld-%02ld-%02ld", y, m, d);
+          fin_txt = buf;
+        }
+        if (!id(rain_txt_fin_pause).has_state() || id(rain_txt_fin_pause).state != fin_txt)
+          id(rain_txt_fin_pause).publish_state(fin_txt);
       }
       return x.size();
 
@@ -909,6 +956,29 @@ binary_sensor:
     id: rain_ble_connecte
     device_class: connectivity
     entity_category: diagnostic
+
+# Désactiver cet interrupteur libère le boîtier (qui n'accepte qu'une
+# connexion BLE) pour l'application officielle, sans débrancher l'ESP32.
+# Les commandes envoyées pendant ce temps échouent après leurs tentatives.
+switch:
+  - platform: ble_client
+    ble_client_id: rain_pure_vision
+    name: "${rain_nom_connexion_autorisee}"
+    id: rain_ble_autorise
+    entity_category: config
+    restore_mode: RESTORE_DEFAULT_ON
+
+text_sensor:
+  - platform: template
+    name: "${rain_nom_etat_boitier}"
+    id: rain_txt_etat
+    icon: "mdi:state-machine"
+    entity_category: diagnostic
+
+  - platform: template
+    name: "${rain_nom_fin_pause}"
+    id: rain_txt_fin_pause
+    icon: "mdi:calendar-end"
 
 # Une vanne par zone : ouvrir = arrosage de la zone avec sa durée ("Durée
 # zone N"), fermer = fermeture si c'est cette zone qui arrose. L'état suit

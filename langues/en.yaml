@@ -63,3 +63,12 @@ substitutions:
   rain_nom_duree_z1: "Zone 1 duration"
   rain_nom_duree_z2: "Zone 2 duration"
   rain_nom_pluie_brut: "Rain sensor (raw value)"
+  # Added in v1.4.0
+  rain_nom_connexion_autorisee: "Controller connection allowed"
+  rain_nom_etat_boitier: "Controller state"
+  rain_nom_fin_pause: "End of pause"
+  # Texts shown as values
+  rain_txt_fsm_1: "Delay before start"
+  rain_txt_fsm_2: "Cycle finished"
+  rain_txt_fsm_autre: "State"
+  rain_txt_aucune_pause: "No pause"

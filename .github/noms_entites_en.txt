@@ -35,3 +35,6 @@ Zone 2 valve
 Zone 1 duration
 Zone 2 duration
 Rain sensor (raw value)
+Controller connection allowed
+Controller state
+End of pause

@@ -35,3 +35,6 @@ Vanne zone 2
 Durée zone 1
 Durée zone 2
 Capteur de pluie (valeur brute)
+Connexion au boîtier autorisée
+État du boîtier
+Fin de la pause

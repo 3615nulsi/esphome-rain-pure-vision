@@ -21,7 +21,7 @@ Les retours et contributions sont les bienvenus (voir [Contribuer](#-contribuer)
 
 ## ⚡ Connexion BLE exclusive
 
-Le boîtier n'accepte qu'**une seule connexion BLE à la fois** : tant que l'ESP32 y est connecté, l'application officielle ne peut pas s'y connecter. Pour utiliser l'app, débranchez l'ESP32 ; le proxy se reconnectera tout seul au redémarrage.
+Le boîtier n'accepte qu'**une seule connexion BLE à la fois** : tant que l'ESP32 y est connecté, l'application officielle ne peut pas s'y connecter. Pour utiliser l'app, désactivez l'interrupteur « Connexion au boîtier autorisée » dans Home Assistant, puis réactivez-le une fois terminé (inutile de débrancher l'ESP32). Les commandes envoyées pendant ce temps échouent après leurs tentatives.
 
 ---
 
@@ -43,7 +43,9 @@ Le boîtier n'accepte qu'**une seule connexion BLE à la fois** : tant que l'ESP
 | **Programmes enregistrés** | Nombre de programmes stockés dans le boîtier, actifs ou désactivés |
 | **Sondes ACQUA** | Nombre de sondes détectées (inconnu tant que le boîtier ne l'a pas rafraîchi) |
 | **Batterie** | Niveau de batterie du boîtier |
-| **Connexion BLE** | État de la connexion au boîtier |
+| **Connexion BLE** | État de la connexion au boîtier, et interrupteur pour la libérer au profit de l'application officielle |
+| **État du boîtier** | Libellé de l'état interne (délai avant départ, cycle terminé…) |
+| **Fin de la pause** | Dernier jour de la pause en cours (AAAA-MM-JJ), ou « Aucune pause » |
 | **Heure** | Heure du boîtier resynchronisée à chaque connexion et à chaque synchro NTP |
 
 ---
@@ -114,6 +116,16 @@ packages:
 
 - **Adresse MAC** : trouvable avec une appli de scan BLE (nRF Connect, LightBlue…) ou dans les logs ESPHome.
 - **Flashez** l'ESP32, puis ajoutez-le à Home Assistant via l'intégration ESPHome (découverte automatique en général).
+
+### Actions Home Assistant (facultatif)
+
+Sur un appareil qui utilise l'API native ESPHome, ajoutez `actions_api.yaml` dans `files:` pour piloter le boîtier par des actions, sans passer par les réglages et les boutons :
+
+```yaml
+    files: [rain_pure_vision.yaml, actions_api.yaml]
+```
+
+Actions disponibles (préfixées par le nom de l'appareil, ex. `esphome.proxy_arrosage_arroser`) : `arroser` (zone, minutes), `fermer_vanne`, `mettre_en_pause` (jours, 0 = annuler). Elles sont vérifiées et réessayées comme les boutons. Le fichier ajoute un bloc `api: actions:` : si votre appareil déclare des actions avec l'ancienne clé `services:`, renommez-la en `actions:`.
 
 ### Noms des entités en anglais
 
