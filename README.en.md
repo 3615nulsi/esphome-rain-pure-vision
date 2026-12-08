@@ -59,6 +59,7 @@ The controller accepts **only one BLE connection at a time**: while the ESP32 is
 - Watering skipped on: electrical fault, controller pause, rain sensor active, **recent rainfall** (accumulation sensor, e.g. a 48 h *Statistics* helper), **forecast rain** over the next hours, soil moist enough.
 - Waits for Bluetooth if the controller is temporarily unreachable.
 - Opening and closing **verified** against the actual valve state, forced closing if it stays open too long.
+- **Zone valve** (recommended): just pick "Zone N valve" and "Zone N duration"; the zone, duration and button entities are no longer needed, and closing never stops another zone.
 - **Several zones**: one automation per zone. With the optional "Zone being watered" input, the end of a time slot or a forced closing does not stop another zone's watering (the controller's close command closes every zone).
 - Notifications (start, skip with reason, end, anomalies) via `notify.send_message`.
 

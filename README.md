@@ -59,6 +59,7 @@ Le fichier `blueprint_programmation_rain_pure_vision_esphome.yaml` est un bluepr
 - Arrosage annulé en cas de : défaut électrique, pause du boîtier, capteur de pluie actif, **pluie tombée récemment** (capteur de cumul, ex. entrée *Statistiques* sur 48 h), **pluie prévue** sur les prochaines heures, sol assez humide.
 - Attente du Bluetooth si le boîtier est momentanément injoignable.
 - Ouverture et fermeture **vérifiées** sur l'état réel de la vanne, fermeture forcée si elle reste ouverte trop longtemps.
+- **Vanne de la zone** (recommandé) : il suffit d'indiquer « Vanne zone N » et « Durée zone N » ; les entités zone, durée et boutons deviennent inutiles, et la fermeture ne coupe jamais une autre zone.
 - **Plusieurs zones** : une automatisation par zone. Avec l'entrée facultative « Zone en cours d'arrosage », la fin d'un créneau ou une fermeture forcée ne coupe pas l'arrosage d'une autre zone (la commande de fermeture du boîtier ferme toutes les zones).
 - Notifications (démarrage, annulation avec motif, fin, anomalies) via `notify.send_message`.
 

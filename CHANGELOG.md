@@ -8,6 +8,12 @@ Les versions du package suivent les releases GitHub (tags `vX.Y.Z`). Le blueprin
 - « État du boîtier » (libellé de l'état interne) et « Fin de la pause » (date).
 - Fichier facultatif `actions_api.yaml` : actions Home Assistant `arroser`, `fermer_vanne`, `mettre_en_pause`.
 
+## Blueprint V6.0 — non publié
+
+- Entrées facultatives « Vanne de la zone » + « Durée de la zone » (entités du package v1.3.0+) : elles remplacent les entités zone, durée et boutons, qui deviennent facultatives. L'ouverture et la fermeture passent par la vanne de la zone, et la fermeture ne coupe jamais une autre zone.
+- Configuration incomplète signalée par une notification.
+- Les automatisations existantes (zone + durée + boutons) continuent de fonctionner sans modification.
+
 ## Blueprint V5.7 — non publié
 
 - Nouvelle entrée facultative « Zone en cours d'arrosage » : avec une automatisation par zone, la fin d'un créneau ou une fermeture forcée ne coupe plus l'arrosage d'une autre zone, et l'ouverture est confirmée même si une autre zone arrosait déjà.

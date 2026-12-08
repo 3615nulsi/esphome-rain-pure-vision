@@ -1,4 +1,4 @@
-# Scheduled watering (Rain Pure Vision) V5.7 — English version (generated, do not edit)
+# Scheduled watering (Rain Pure Vision) V6.0 — English version (generated, do not edit)
 # V5.5: optional "Valve state" input → opening confirmed (alert
 # otherwise) and actual end of watering (forced closing otherwise).
 # V5.6: forecast rain over the next N hours (hourly forecasts, falls
@@ -7,11 +7,13 @@
 # and forced closing no longer stop another zone's watering; end of
 # time slot closing is checked; checks before / after waiting for
 # Bluetooth grouped in a loop; HA 2025 syntax.
+# V6.0: optional "Zone valve" + "Zone duration" inputs (entities
+# of package v1.3.0+) instead of zone + duration + buttons.
 # Notifications: ONLY notify.send_message + a notify.* entity
 # No sections, no YAML anchors — compatible blueprint form.
 
 blueprint:
-  name: Scheduled watering (Rain Pure Vision) - V5.7
+  name: Scheduled watering (Rain Pure Vision) - V6.0
   description: >
     Scheduled watering with seasonal budget, Bluetooth resilience,
     hardware safety checks and notifications via notify.send_message.
@@ -27,23 +29,43 @@ blueprint:
       selector:
         entity:
           domain: schedule
+    zone_valve_entity:
+      name: "Entity: Zone valve (recommended, package v1.3.0+)"
+      description: >
+        E.g. "Zone 1 valve". With this entity and "Zone duration", the
+        next four entities (zone, duration, buttons) are not needed.
+      default: ""
+      selector:
+        entity:
+          domain: valve
+    zone_duration_entity:
+      name: "Entity: Zone duration (required with the zone valve)"
+      description: E.g. "Zone 1 duration".
+      default: ""
+      selector:
+        entity:
+          domain: number
     zone_number_entity:
-      name: "Entity: Zone to water"
+      name: "Entity: Zone to water (without a zone valve)"
+      default: ""
       selector:
         entity:
           domain: number
     duration_number_entity:
-      name: "Entity: Manual watering duration"
+      name: "Entity: Manual watering duration (without a zone valve)"
+      default: ""
       selector:
         entity:
           domain: number
     start_button_entity:
-      name: "Entity: Manual watering button"
+      name: "Entity: Manual watering button (without a zone valve)"
+      default: ""
       selector:
         entity:
           domain: button
     stop_button_entity:
-      name: "Entity: Close valve button"
+      name: "Entity: Close valve button (without a zone valve)"
+      default: ""
       selector:
         entity:
           domain: button
@@ -253,6 +275,23 @@ actions:
               duration_entity_id: !input duration_number_entity
               valve_entity_id: !input valve_sensor_entity
               zone_entity_id: !input active_zone_entity
+              zone_valve_id: !input zone_valve_entity
+              zone_duration_id: !input zone_duration_entity
+              zone_number_id: !input zone_number_entity
+              start_button_id: !input start_button_entity
+              stop_button_id: !input stop_button_entity
+              mode_vanne: "{{ zone_valve_id | default('') not in ['', 'none', none] }}"
+              suivi_vanne: >
+                {{ zone_valve_id | default('') not in ['', 'none', none]
+                   or valve_entity_id | default('') not in ['', 'none', none] }}
+              config_ok: >
+                {% if zone_valve_id | default('') not in ['', 'none', none] %}
+                  {{ zone_duration_id | default('') not in ['', 'none', none] }}
+                {% else %}
+                  {{ zone_number_id | default('') not in ['', 'none', none]
+                     and duration_entity_id | default('') not in ['', 'none', none]
+                     and start_button_id | default('') not in ['', 'none', none] }}
+                {% endif %}
               forecast_hours_val: !input forecast_hours
               rain_acc_entity_id: !input rain_accumulation_entity
               rain_acc_threshold: !input rain_accumulation_threshold
@@ -265,6 +304,24 @@ actions:
               skip_title: ""
               skip_message: ""
               attente_ble: false
+
+          - alias: "Check the configuration"
+            if:
+              - condition: template
+                value_template: "{{ not config_ok | bool }}"
+            then:
+              - if:
+                  - condition: template
+                    value_template: "{{ notify_ent | default('') not in ['', 'none', none] }}"
+                then:
+                  - action: notify.send_message
+                    continue_on_error: true
+                    target:
+                      entity_id: "{{ notify_ent }}"
+                    data:
+                      title: "⚙️ Incomplete configuration"
+                      message: "Zone {{ z_val }}: fill in \"Zone valve\" + \"Zone duration\", or else zone, duration and Manual watering button."
+              - stop: "Incomplete configuration."
 
           # Pass 1: forecast, checks, then wait for Bluetooth if needed.
           # Pass 2 (only if we had to wait): same forecast and checks, as
@@ -343,7 +400,7 @@ actions:
                       {% else %}
                         {% set raw = (base * budget / 100) | round(0, 'half-up') | int %}
                         {% set minutes = [raw, 1] | max %}
-                        {% set cap = state_attr(duration_entity_id, 'max') %}
+                        {% set cap = state_attr(zone_duration_id if mode_vanne | bool else duration_entity_id, 'max') %}
                         {% set cap = cap | float(60) if cap is not none else 60 %}
                         {{ [minutes, cap | int] | min }}
                       {% endif %}
@@ -460,48 +517,65 @@ actions:
                 - condition: template
                   value_template: "{{ repeat.index >= 2 or not attente_ble }}"
 
-          - alias: "Set the zone"
-            action: number.set_value
-            target:
-              entity_id: !input zone_number_entity
-            data:
-              value: !input zone_value
-
-          - alias: "Set the duration (budget + floor/ceiling)"
-            action: number.set_value
-            target:
-              entity_id: !input duration_number_entity
-            data:
-              value: "{{ d_val }}"
-
-          - alias: "Let the controller apply zone and duration"
-            delay:
-              seconds: 2
-
-          - alias: "Remember the command time"
-            variables:
-              t_press_ts: "{{ as_timestamp(now()) }}"
-
           - alias: "Start watering"
-            action: button.press
-            target:
-              entity_id: !input start_button_entity
+            if:
+              - condition: template
+                value_template: "{{ mode_vanne | bool }}"
+            then:
+              - alias: "Set the zone duration (budget + floor/ceiling)"
+                action: number.set_value
+                target:
+                  entity_id: "{{ zone_duration_id }}"
+                data:
+                  value: "{{ d_val }}"
+              - delay:
+                  seconds: 1
+              - variables:
+                  t_press_ts: "{{ as_timestamp(now()) }}"
+              - alias: "Open the zone valve"
+                action: valve.open_valve
+                target:
+                  entity_id: "{{ zone_valve_id }}"
+            else:
+              - alias: "Set the zone"
+                action: number.set_value
+                target:
+                  entity_id: "{{ zone_number_id }}"
+                data:
+                  value: "{{ z_val }}"
+              - alias: "Set the duration (budget + floor/ceiling)"
+                action: number.set_value
+                target:
+                  entity_id: "{{ duration_entity_id }}"
+                data:
+                  value: "{{ d_val }}"
+              - alias: "Let the controller apply zone and duration"
+                delay:
+                  seconds: 2
+              - variables:
+                  t_press_ts: "{{ as_timestamp(now()) }}"
+              - alias: "Press Manual watering"
+                action: button.press
+                target:
+                  entity_id: "{{ start_button_id }}"
 
           # The proxy waits for the BLE connection, checks and retries up
           # to 3 times (≈ 6 min worst case): wait for the opening over the
           # same duration. With the "Zone being watered" entity: valve open
-          # on THIS zone. Without it: last_changed after the command
-          # (opening caused by this command, not an earlier state).
+          # on THIS zone. With the zone valve: its "open" state.
+          # Otherwise: last_changed after the command (opening caused by
+          # this command, not an earlier state).
           - alias: "Confirm the valve opened"
             if:
               - condition: template
-                value_template: "{{ valve_entity_id | default('') not in ['', 'none', none] }}"
+                value_template: "{{ suivi_vanne | bool }}"
             then:
               - wait_template: >
-                  {{ is_state(valve_entity_id, 'on')
-                     and ((states(zone_entity_id) | int(0) == z_val | int(0))
-                          if zone_entity_id | default('') not in ['', 'none', none]
-                          else (as_timestamp(states[valve_entity_id].last_changed, 0) >= t_press_ts | float(0))) }}
+                  {{ is_state(zone_valve_id, 'open') if mode_vanne | bool
+                     else (is_state(valve_entity_id, 'on')
+                           and ((states(zone_entity_id) | int(0) == z_val | int(0))
+                                if zone_entity_id | default('') not in ['', 'none', none]
+                                else (as_timestamp(states[valve_entity_id].last_changed, 0) >= t_press_ts | float(0)))) }}
                 timeout:
                   minutes: 6
                 continue_on_timeout: true
@@ -534,25 +608,26 @@ actions:
                 data:
                   title: "💧 Watering in progress"
                   message: >
-                    {% if valve_entity_id | default('') not in ['', 'none', none] %}Valve open{% else %}Start requested{% endif %}
+                    {% if suivi_vanne | bool %}Valve open{% else %}Start requested{% endif %}
                     for Zone {{ z_val }} ({{ d_val }} minutes).
 
-          # "Our zone is watering": valve open and, if the entity is
-          # provided, zone being watered = this zone (another zone opened
-          # meanwhile does not count as our watering).
+          # "Our zone is watering": zone valve open; otherwise valve open
+          # and, if the entity is provided, zone being watered = this zone
+          # (another zone opened meanwhile does not count).
           - alias: "Track the end of watering"
             if:
               - condition: template
-                value_template: "{{ valve_entity_id | default('') not in ['', 'none', none] }}"
+                value_template: "{{ suivi_vanne | bool }}"
             then:
               - variables:
                   t_open_ts: "{{ as_timestamp(now()) }}"
               # The controller stops by itself after d_val minutes; 5 min of
               # margin cover BLE connection gaps before the state comes back.
               - wait_template: >
-                  {{ not (is_state(valve_entity_id, 'on')
-                     and (zone_entity_id | default('') in ['', 'none', none]
-                          or states(zone_entity_id) | int(0) == z_val | int(0))) }}
+                  {{ not (is_state(zone_valve_id, 'open') if mode_vanne | bool
+                          else (is_state(valve_entity_id, 'on')
+                                and (zone_entity_id | default('') in ['', 'none', none]
+                                     or states(zone_entity_id) | int(0) == z_val | int(0)))) }}
                 timeout:
                   minutes: "{{ d_val | int(1) + 5 }}"
                 continue_on_timeout: true
@@ -576,9 +651,9 @@ actions:
                             (planned: {{ d_val }} min).
                 else:
                   - alias: "Valve still open: forced closing"
-                    action: button.press
+                    action: "{{ 'valve.close_valve' if mode_vanne | bool else 'button.press' }}"
                     target:
-                      entity_id: !input stop_button_entity
+                      entity_id: "{{ zone_valve_id if mode_vanne | bool else stop_button_id }}"
                   - if:
                       - condition: template
                         value_template: "{{ notify_ent | default('') not in ['', 'none', none] }}"
@@ -621,13 +696,21 @@ actions:
               z_val: !input zone_value
               valve_entity_id: !input valve_sensor_entity
               zone_entity_id: !input active_zone_entity
+              zone_valve_id: !input zone_valve_entity
+              stop_button_id: !input stop_button_entity
+              mode_vanne: "{{ zone_valve_id | default('') not in ['', 'none', none] }}"
+              suivi_vanne: >
+                {{ zone_valve_id | default('') not in ['', 'none', none]
+                   or valve_entity_id | default('') not in ['', 'none', none] }}
 
           - alias: "Nothing to close if the valve is already closed"
             if:
               - condition: template
                 value_template: >
-                  {{ valve_entity_id | default('') not in ['', 'none', none]
-                     and is_state(valve_entity_id, 'off') }}
+                  {{ (mode_vanne | bool and not is_state(zone_valve_id, 'open'))
+                     or (not mode_vanne | bool
+                         and valve_entity_id | default('') not in ['', 'none', none]
+                         and is_state(valve_entity_id, 'off')) }}
             then:
               - stop: "Valve already closed."
 
@@ -635,23 +718,28 @@ actions:
             if:
               - condition: template
                 value_template: >
-                  {{ zone_entity_id | default('') not in ['', 'none', none]
+                  {{ not mode_vanne | bool
+                     and zone_entity_id | default('') not in ['', 'none', none]
                      and states(zone_entity_id) | is_number
                      and states(zone_entity_id) | int(0) != z_val | int(0) }}
             then:
               - stop: "Our zone is not watering (another zone or none)."
 
+          # With the zone valve, the package only closes if this zone is
+          # the one being watered.
           - alias: "Close the valve"
-            action: button.press
+            action: "{{ 'valve.close_valve' if mode_vanne | bool else 'button.press' }}"
             target:
-              entity_id: !input stop_button_entity
+              entity_id: "{{ zone_valve_id if mode_vanne | bool else stop_button_id }}"
 
           - alias: "Check the closing"
             if:
               - condition: template
-                value_template: "{{ valve_entity_id | default('') not in ['', 'none', none] }}"
+                value_template: "{{ suivi_vanne | bool }}"
             then:
-              - wait_template: "{{ is_state(valve_entity_id, 'off') }}"
+              - wait_template: >
+                  {{ not is_state(zone_valve_id, 'open') if mode_vanne | bool
+                     else is_state(valve_entity_id, 'off') }}
                 timeout:
                   minutes: 6
                 continue_on_timeout: true
