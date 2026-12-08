@@ -50,13 +50,14 @@ Le boîtier n'accepte qu'**une seule connexion BLE à la fois** : tant que l'ESP
 
 ## 🗓️ Blueprint de programmation
 
-Le fichier `blueprint_programmation_rain_pure_vision_esphome.yaml` est un blueprint d'automatisation Home Assistant (HA ≥ 2024.10). Une version anglaise, de logique identique, est fournie : `blueprint_rain_pure_vision_esphome_en.yaml`. À importer via **Paramètres → Automatisations et scènes → Blueprints → Importer un blueprint**, avec l'URL du fichier sur GitHub.
+Le fichier `blueprint_programmation_rain_pure_vision_esphome.yaml` est un blueprint d'automatisation Home Assistant (HA ≥ 2025.4). Une version anglaise, de logique identique, est fournie : `blueprint_rain_pure_vision_esphome_en.yaml` (générée automatiquement à partir de la version française). À importer via **Paramètres → Automatisations et scènes → Blueprints → Importer un blueprint**, avec l'URL du fichier sur GitHub.
 
 - Arrosage d'une zone pendant les créneaux d'un planning (entrée *Planning* de Home Assistant), vanne fermée en fin de créneau.
 - Durée ajustée par un coefficient saisonnier (`input_number` en %).
 - Arrosage annulé en cas de : défaut électrique, pause du boîtier, capteur de pluie actif, **pluie tombée récemment** (capteur de cumul, ex. entrée *Statistiques* sur 48 h), **pluie prévue** sur les prochaines heures, sol assez humide.
 - Attente du Bluetooth si le boîtier est momentanément injoignable.
 - Ouverture et fermeture **vérifiées** sur l'état réel de la vanne, fermeture forcée si elle reste ouverte trop longtemps.
+- **Plusieurs zones** : une automatisation par zone. Avec l'entrée facultative « Zone en cours d'arrosage », la fin d'un créneau ou une fermeture forcée ne coupe pas l'arrosage d'une autre zone (la commande de fermeture du boîtier ferme toutes les zones).
 - Notifications (démarrage, annulation avec motif, fin, anomalies) via `notify.send_message`.
 
 ---

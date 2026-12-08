@@ -50,13 +50,14 @@ The controller accepts **only one BLE connection at a time**: while the ESP32 is
 
 ## 🗓️ Scheduling blueprint
 
-`blueprint_rain_pure_vision_esphome_en.yaml` is a Home Assistant automation blueprint (HA ≥ 2024.10), with English texts and notifications. The original French version, with identical logic, is `blueprint_programmation_rain_pure_vision_esphome.yaml`. Import it via **Settings → Automations & scenes → Blueprints → Import blueprint**, using the file's GitHub URL.
+`blueprint_rain_pure_vision_esphome_en.yaml` is a Home Assistant automation blueprint (HA ≥ 2025.4), with English texts and notifications. It is generated automatically from the original French version, `blueprint_programmation_rain_pure_vision_esphome.yaml`, which has identical logic. Import it via **Settings → Automations & scenes → Blueprints → Import blueprint**, using the file's GitHub URL.
 
 - Waters one zone during the time slots of a schedule (Home Assistant *Schedule* helper), closes the valve at the end of the slot.
 - Duration adjusted by a seasonal coefficient (`input_number` in %).
 - Watering skipped on: electrical fault, controller pause, rain sensor active, **recent rainfall** (accumulation sensor, e.g. a 48 h *Statistics* helper), **forecast rain** over the next hours, soil moist enough.
 - Waits for Bluetooth if the controller is temporarily unreachable.
 - Opening and closing **verified** against the actual valve state, forced closing if it stays open too long.
+- **Several zones**: one automation per zone. With the optional "Zone being watered" input, the end of a time slot or a forced closing does not stop another zone's watering (the controller's close command closes every zone).
 - Notifications (start, skip with reason, end, anomalies) via `notify.send_message`.
 
 ---
