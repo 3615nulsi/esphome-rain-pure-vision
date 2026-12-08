@@ -41,8 +41,6 @@ logger:
 api:
   encryption:
     key: !secret api_encryption_key
-  homeassistant_services: true
-  custom_services: true
 
 ota:
   - platform: esphome

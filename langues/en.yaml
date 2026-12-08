@@ -57,3 +57,9 @@ substitutions:
   rain_nom_annuler_pause: "Cancel pause"
   rain_nom_sync_heure: "Sync controller clock"
   rain_unite_jours: "d" # unit of "Pause duration"
+  # Added in v1.3.0
+  rain_nom_vanne_z1: "Zone 1 valve"
+  rain_nom_vanne_z2: "Zone 2 valve"
+  rain_nom_duree_z1: "Zone 1 duration"
+  rain_nom_duree_z2: "Zone 2 duration"
+  rain_nom_pluie_brut: "Rain sensor (raw value)"

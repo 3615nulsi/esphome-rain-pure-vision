@@ -1,0 +1,37 @@
+Zone to water
+Manual watering duration
+Pause duration
+FSM state
+Rain Vision battery
+OFFPERIODS size
+Zone being watered
+Time remaining (current zone)
+Stored programs
+ACQUA sensors detected
+Valve state
+Rain sensor active
+Pump active
+Valve fault (open circuit)
+Valve fault (short circuit)
+Open circuit fault - Zone 1
+Open circuit fault - Zone 2
+Short circuit fault - Zone 1
+Short circuit fault - Zone 2
+Default password
+Firmware error (FW)
+Hardware error (HW)
+Battery charging
+History buffer full - Zone 1
+History buffer full - Zone 2
+Pause active (confirmed by controller)
+BLE connection to controller
+Close valve
+Manual watering
+Pause
+Cancel pause
+Sync controller clock
+Zone 1 valve
+Zone 2 valve
+Zone 1 duration
+Zone 2 duration
+Rain sensor (raw value)
