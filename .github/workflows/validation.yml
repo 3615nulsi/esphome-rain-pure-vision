@@ -50,6 +50,7 @@ jobs:
             rain_mac: "AA:BB:CC:DD:EE:FF"
           packages:
             rain_pure_vision: !include ../rain_pure_vision.yaml
+            rain_actions: !include ../actions_api.yaml
           esphome:
             name: appareil-existant
           esp32:

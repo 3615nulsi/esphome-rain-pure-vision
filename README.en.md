@@ -21,7 +21,7 @@ Feedback and contributions are welcome (see [Contributing](#-contributing)).
 
 ## ⚡ Exclusive BLE connection
 
-The controller accepts **only one BLE connection at a time**: while the ESP32 is connected, the official app cannot connect. To use the app, unplug the ESP32; the proxy reconnects on its own when restarted.
+The controller accepts **only one BLE connection at a time**: while the ESP32 is connected, the official app cannot connect. To use the app, turn off the "Controller connection allowed" switch in Home Assistant, then turn it back on when done (no need to unplug the ESP32). Commands sent meanwhile fail after their retries.
 
 ---
 
@@ -43,7 +43,9 @@ The controller accepts **only one BLE connection at a time**: while the ESP32 is
 | **Stored programs** | Number of programs stored in the controller, active or disabled |
 | **ACQUA sensors** | Number of sensors detected (unknown until the controller refreshes it) |
 | **Battery** | Controller battery level |
-| **BLE connection** | Connection state to the controller |
+| **BLE connection** | Connection state to the controller, and a switch to free it for the official app |
+| **Controller state** | Label of the internal state (delay before start, cycle finished…) |
+| **End of pause** | Last day of the current pause (YYYY-MM-DD), or "No pause" |
 | **Clock** | Controller clock resynchronized on every connection and every NTP sync |
 
 ---
@@ -114,6 +116,16 @@ packages:
 
 - **MAC address**: find it with a BLE scanning app (nRF Connect, LightBlue…) or in the ESPHome logs.
 - **Flash** the ESP32, then add it to Home Assistant via the ESPHome integration (usually auto-discovered).
+
+### Home Assistant actions (optional)
+
+On a device that uses the native ESPHome API, add `actions_api.yaml` to `files:` to control the controller through actions, without going through the settings and buttons:
+
+```yaml
+    files: [rain_pure_vision.yaml, actions_api.yaml]
+```
+
+Available actions (prefixed with the device name, e.g. `esphome.proxy_arrosage_arroser`): `arroser` (zone, minutes), `fermer_vanne`, `mettre_en_pause` (days, 0 = cancel). They are checked and retried like the buttons. The file adds an `api: actions:` block: if your device declares actions with the old `services:` key, rename it to `actions:`.
 
 ### English entity names
 

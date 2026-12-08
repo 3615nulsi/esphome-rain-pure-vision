@@ -2,6 +2,12 @@
 
 Les versions du package suivent les releases GitHub (tags `vX.Y.Z`). Le blueprint a sa propre numérotation (`V5.x`, dans son nom).
 
+## v1.4.0 — non publié
+
+- Interrupteur « Connexion au boîtier autorisée » : libère le boîtier pour l'application officielle sans débrancher l'ESP32.
+- « État du boîtier » (libellé de l'état interne) et « Fin de la pause » (date).
+- Fichier facultatif `actions_api.yaml` : actions Home Assistant `arroser`, `fermer_vanne`, `mettre_en_pause`.
+
 ## Blueprint V5.7 — non publié
 
 - Nouvelle entrée facultative « Zone en cours d'arrosage » : avec une automatisation par zone, la fin d'un créneau ou une fermeture forcée ne coupe plus l'arrosage d'une autre zone, et l'ouverture est confirmée même si une autre zone arrosait déjà.
