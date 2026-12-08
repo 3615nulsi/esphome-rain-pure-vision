@@ -6,7 +6,7 @@
 
 ### Versions prises en charge
 
-Seules la dernière version publiée ([Releases](https://github.com/3615nulsi/esphome-rain-pure-vision/releases)) et la branche `main` reçoivent des correctifs.
+Seule la branche `main` reçoit des correctifs.
 
 ### Signaler une vulnérabilité
 
@@ -36,7 +36,7 @@ Non concerné, à signaler directement aux projets correspondants :
 
 ### Supported versions
 
-Only the latest published release ([Releases](https://github.com/3615nulsi/esphome-rain-pure-vision/releases)) and the `main` branch receive fixes.
+Only the `main` branch receives fixes.
 
 ### Reporting a vulnerability
 
